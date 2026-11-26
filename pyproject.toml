@@ -1,0 +1,35 @@
+[project]
+name = "pipecat-emotisense"
+version = "0.1.0"
+description = "EmotiSense facial expression recognition for Pipecat agents, as result frames and notes for the LLM"
+readme = "README.md"
+authors = [
+  { name="EmotiSense AI", email="accounts@emotisense.ai" },
+]
+requires-python = ">=3.11"
+dependencies = [
+    "pipecat-ai>=1.17.0",
+]
+license = "BSD-2-Clause"
+license-files = ["LICEN[CS]E*"]
+
+[project.urls]
+Homepage = "https://github.com/EmotiSenseAI/pipecat-emotisense"
+Issues = "https://github.com/EmotiSenseAI/pipecat-emotisense/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    # For the example.
+    "pipecat-ai[anthropic,deepgram,runner,silero,webrtc]>=1.17.0",
+    "python-dotenv>=1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
