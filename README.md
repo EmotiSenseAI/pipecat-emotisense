@@ -1,11 +1,12 @@
 # pipecat-emotisense
 
-[EmotiSense](https://platform.emotisense.ai) facial expression recognition integration for [Pipecat](https://github.com/pipecat-ai/pipecat) — a framework for building voice and multimodal conversational AI applications.
+[EmotiSense](https://platform.emotisense.ai) facial expression analysis integration for [Pipecat](https://github.com/pipecat-ai/pipecat) — a framework for building voice and multimodal conversational AI applications.
 
-It lets a Pipecat agent see how the user looks while they talk, not just hear what they say. It streams
-the user's camera to the EmotiSense live API, and ahead of each user message gives the LLM a short note
-on how their face changed: a friendly look fading, a brow furrow and the confusion it showed. Every
-per-frame result also flows down the pipeline as a frame of its own, for your own processors to use.
+This integration enables Pipecat agents to incorporate the user's facial expressions into a conversation
+alongside their speech. Video from the user's camera is streamed to the EmotiSense live API. At each
+user turn, the LLM receives a summary of the user's facial expressions while the agent was speaking,
+during the subsequent pause, and while the user was speaking. Per-frame analysis results are also
+available to other processors in the pipeline.
 
 Maintained by EmotiSense AI, the company behind the EmotiSense API.
 
@@ -17,11 +18,13 @@ Requires Python 3.11 or later.
 
 ## Features
 
-- Streams the user's camera to the EmotiSense live API over a WebSocket
-- Keeps every frame within the session's limits whatever the transport sends: frame rate, resolution and size
-- Notes for the LLM how the user's face changed before each message, led by its facial movements
-- Pushes every per-frame result downstream as an `EmotiSenseResultFrame`
-- Opens a session only once video arrives, and a new one when a session ends, with backoff on failures
+- Streams video from the user's camera to the EmotiSense live API over a WebSocket
+- Keeps every frame it sends within the session limits on frame rate, resolution, and frame size, regardless of the transport settings
+- Adds a summary of the user's facial expressions during the agent's speech, the subsequent pause, and the user's speech to each user message
+- Adds configurable instructions for interpreting facial expression analysis results to the LLM's system instruction, with support for Pipecat's expressive conversation
+- Sends each per-frame analysis result downstream as an `EmotiSenseResultFrame`
+- Emits an `EmotiSenseStatusFrame` when facial expression analysis becomes unavailable (e.g., due to a missing API key or a rejected or unavailable session) and when it resumes, allowing applications to notify users
+- Starts a session when video becomes available and opens a new session when needed, with retry backoff on failures
 
 ## Installation
 
@@ -57,7 +60,7 @@ export EMOTISENSE_API_KEY=fer_sk_...
 
 You can also pass it to the service as `api_key`.
 
-3. Turn on video input in your transport. Without it no video reaches the service:
+3. Enable video input in your transport to make camera frames available to the service:
 
 ```python
 from pipecat.transports.base_transport import TransportParams, VideoInSourceParams
@@ -70,19 +73,29 @@ params = TransportParams(
 )
 ```
 
-`video_in_sources` is supported by `SmallWebRTCTransport`, `DailyTransport` and `LiveKitTransport`.
-With other transports, start capture with `transport.capture_participant_video(...)` instead.
-A `framerate` above the session's rate (5 fps) is fine, since the service sends at most that, but
-the frames it skips are wasted work.
+`video_in_sources` is supported by `SmallWebRTCTransport`, `DailyTransport`, and `LiveKitTransport`.
+For other transports, start video capture using `transport.capture_participant_video(...)`.
+A `framerate` higher than the session limit (5 FPS) is supported, but the service will discard
+excess frames. Setting the frame rate to 5 FPS avoids unnecessary processing.
 
-4. Put `EmotiSenseLiveService` right after your STT service, before the user aggregator:
+4. Place `EmotiSenseLiveService` before the user aggregator in the pipeline and add
+`EmotiSenseFaceExtension` to your LLM service:
 
 ```python
 from pipecat.pipeline.pipeline import Pipeline
+from pipecat.services.openai.llm import OpenAILLMService
 
-from pipecat_emotisense import EmotiSenseLiveService
+from pipecat_emotisense import EmotiSenseFaceExtension, EmotiSenseLiveService
 
 faces = EmotiSenseLiveService()
+
+llm = OpenAILLMService(
+    api_key=...,
+    settings=OpenAILLMService.Settings(
+        system_instruction="You are a helpful assistant in a voice conversation...",
+        extensions=[EmotiSenseFaceExtension()],
+    ),
+)
 
 pipeline = Pipeline([
     transport.input(),
@@ -96,99 +109,168 @@ pipeline = Pipeline([
 ])
 ```
 
-It is worth telling the LLM, in its system instruction, what the notes are and how to use them, as the
-example does.
+`EmotiSenseLiveService` handles video streaming and receives the analysis results.
+`EmotiSenseFaceExtension` incorporates these results into the LLM context. No changes to your
+existing system instruction are required; the extension adds its own instructions.
 
 ## What the LLM sees
 
-Before each final transcription, the service pushes a note as a `developer` message
-(`LLMMessagesAppendFrame`, `run_llm=False`). The user aggregator adds it to the context ahead of the
-user's message. From a real session:
+At the end of each user turn, before LLM inference, the extension rewrites the user message into two
+parts: `<user_face>`, a summary of the user's facial expressions, and `<user_speech>`, the original
+speech content. For example:
 
 ```
-developer: Camera note, not the user's words: the user's face over the 21 s before their next message
-           (expression intensities from 0 to 1): friendliness fading from 0.46 to 0.00; furrowing
-           eyebrows (slight) 17 s before, with confusion 0.28 and concentration 0.27.
-user:      Sure, that sounds good.
+<user_face>
+While you spoke (12 s): They furrowed their eyebrows most of the time. They looked confused (0.48) most of the time; they looked focused (0.46); they looked frustrated (0.39) for a brief moment. Overall their expression was negative.
+During the pause (1 s): They furrowed their eyebrows for a brief moment. They looked confused (0.46) for a brief moment.
+While the user spoke (2 s): They slightly furrowed their eyebrows.
+</user_face>
+<user_speech>Okay, I think I get it.</user_speech>
 ```
 
-A note covers the results since the previous final transcription, so it includes the user's face while
-the bot spoke: their reaction to its last reply. It goes back at most 25 seconds (`face_note_max_age_s`), enough
-for a brief spoken reply and the user's turn; older results, such as from a long silence, are left out. It has two parts:
+The facial expression summary covers up to three intervals: while the agent was speaking (labeled
+`until interrupted` if the user interrupted the agent), the subsequent pause, and while the user was
+speaking. Each interval includes the predominant facial movements and facial interpretations, the
+peak scores of the interpretations, and duration descriptors such as `most of the time` or
+`for a brief moment`. It also indicates a clearly positive or negative overall expression and periods
+when the user's expressions could not be made out (for example, their face was out of view or covered)
+or the user looked away. One-frame flickers and low scores are excluded. Facial expression analysis
+results are not reported during the calibration period of approximately five seconds at the start of
+each session, when the system establishes a reference for the user's face.
 
-- **The baseline:** the face's strongest interpretation at the start and at the end of that span, told
-  as a change (`fading from 0.46 to 0.00`), a shift (`friendliness 0.50 at first, then confusion 0.40`),
-  a steady level, or `neutral throughout`. It is there because a face often changes with no movement
-  the service names, like the fading friendliness above.
-- **Moments:** each stretch of a facial movement (`facial_movement`: a brow furrow, a smile, a wrinkled
-  nose...) held for at least two results, with its strength or qualifier, how many seconds before the
-  message it began, and the one or two interpretations it pushed the face toward: those that rose most
-  over the moment against the results just before it, each at its peak. Movements starting together are
-  one moment, and the same movement at the same strength done again is told with the first
-  (`raising eyebrows (slight) twice, 10 s and 6 s before`), so it doesn't take another moment's place.
-  At most three, the strongest, in time order.
+The extension adds instructions to the system instruction that describe the two tags and how to
+interpret the facial expression analysis results. These instructions are configurable (see
+[below](#changing-what-the-llm-is-told)). When Pipecat's expressive conversation feature is enabled
+and a perception service reads the user's speech, its RCS annotation is retained at the beginning of
+`<user_speech>`.
 
-Interpretations are any of `joy`, `surprise`, `concentration`, `friendliness`, `nervousness`, `concern`,
-`skepticism`, `embarrassment`, `frustration`, `confusion`, `dissatisfaction`, `disgust`, `anger`,
-`sadness`, `discomfort` and `fear`, each an independent intensity from 0 to 1, not a share of a whole.
-Results where the face couldn't be read (no face, a pose too extreme, or the first seconds of a session,
-while it calibrates to the user's face) are left out, and a span with none gets no note.
+The user message remains a string, preserving compatibility with components such as
+`Mem0MemoryService`. These components also receive the facial expression summary.
 
-The notes use the `developer` role. LLM services that don't support it, such as Anthropic, Gemini and
-AWS Bedrock, have Pipecat send it as a `user` message instead, which is why the note says it isn't the
-user's words. Pass `face_notes=False` to send no notes, and use the result frames yourself.
+### Changing what the LLM is told
+
+The instructions are divided into sections, each configurable through an argument of the extension.
+Provide custom text to replace a section or pass `None` to omit it. Default values are defined in
+`FaceInstructions`. The definitions of the two tags and the structure of the turn summary are always
+included.
+
+| Argument | The default tells the LLM |
+|---|---|
+| `reading` | Treat facial interpretations as possible interpretations and consider them in the context of the conversation |
+| `responding` | Incorporate information from facial expressions that is not conveyed by speech, unless the user requests that their facial expressions not be mentioned |
+| `disclosure` | Avoid unsolicited caveats, promises, and statements about privacy, and do not state that facial expression analysis has stopped |
+| `deployment` | Video handling and the availability of a separate control to disable facial expression analysis are unknown; turning off the camera stops analysis |
+| `rcs` | Where to find the RCS annotation of the user's speech, if present |
+
+Set `deployment` to reflect your application's actual video handling and user controls, including
+what the LLM should communicate in response to user questions:
+
+```python
+EmotiSenseFaceExtension(
+    deployment=(
+        "We keep the user's video for 30 days and no one else sees it. Users turn face reading off by "
+        "saying 'stop face reading': when they ask how, tell them that."
+    ),
+)
+```
+
+To have the agent mention facial expressions only when explicitly asked, for example in a customer
+service application, use `responding=FaceInstructions.RESPONDING_QUIET`. Use `guidance` to append
+additional instructions:
+
+```python
+from pipecat_emotisense import EmotiSenseFaceExtension, FaceInstructions
+
+EmotiSenseFaceExtension(
+    responding=FaceInstructions.RESPONDING_QUIET,
+    guidance=["When you mention their face, keep it to one short sentence."],
+)
+```
+
+Configure these behaviors through the extension. Pipecat appends the extension's instructions after
+your system instruction, and LLMs tend to give priority to the appended instructions.
+
+### What it doesn't support
+
+- **Speech-to-speech (realtime) LLM services**, such as OpenAI Realtime or Gemini Live: these services
+  do not use a text-based context for each turn, so the extension cannot add facial expression
+  summaries to user messages. Use an STT, LLM, and TTS pipeline.
+- **Speculative inference** (an eager end of turn): facial expression summaries are not included in
+  speculative LLM inference. When a speculative run is confirmed, the original user message is
+  retained. The extension logs a warning.
 
 ## The result frames
 
-Each result of the live API is pushed downstream as an `EmotiSenseResultFrame`:
+Each analysis result returned by the live API is sent downstream as an `EmotiSenseResultFrame`:
 
 | Field | Description |
 |---|---|
-| `analysis_id` | The session's analysis, to fetch its full result afterwards through the analyses API |
-| `seq` | The result's number in the session, from 1 |
-| `timestamp` | Seconds into the session of the analysed frame |
-| `faces` | Each tracked face's frame object, keyed by face id, in the same shape as the `frames` of a video result: `face_bounding_box`, `head_pose`, `gaze` and `expression_analysis` (`facial_movement`, `facial_expression_characteristics`, `facial_interpretation`) |
+| `analysis_id` | Analysis ID of the session, used to retrieve the full analysis result through the analyses API |
+| `seq` | Sequence number of the result within the session, starting at 1 |
+| `timestamp` | Timestamp of the analyzed frame in seconds relative to the start of the session |
+| `faces` | Per-frame data for each tracked face, keyed by face ID, using the same structure as the `frames` of a video result: `face_bounding_box`, `head_pose`, `gaze` and `expression_analysis` (`facial_movement`, `facial_expression_characteristics`, `facial_interpretation`) |
 
-It is a system frame, so the user interrupting the bot doesn't drop it.
+`EmotiSenseResultFrame` is a system frame and is not discarded when the user interrupts the agent.
+
+When the service becomes unavailable (e.g., due to a missing API key, a rejected session, or insufficient
+capacity), it emits an `EmotiSenseStatusFrame` with `working=False`, a `detail` field describing the
+failure, and `permanent` set when recovery is not possible. A status frame with `working=True` is
+emitted when the service resumes.
+The extension informs the LLM that, due to an application-side issue, facial expression analysis has
+stopped (when `permanent` is set) or is temporarily unavailable. This distinguishes service failures
+from the absence of camera video, without making assumptions about whether the user's camera is on.
+The `detail` field is intended for application logs and is not passed to the LLM. Applications can use
+the status frame to notify users.
 
 ## How it works
 
-The service opens a live session on the first video frame: it reserves one with
-`POST /api/live/sessions`, connects to the WebSocket it returns, and waits for the session's limits.
-From then on, it sends the newest video frame at a little under the session's rate, skipping the rest,
-scaled down to fit the session's resolution limit and compressed to fit its size limit, in a task of its
-own so the pipeline isn't held up.
+The service opens a live session when it receives the first video frame. It reserves a session using
+`POST /api/live/sessions`, connects to the returned WebSocket, and waits to receive the session limits.
+It then sends the most recent video frame at a rate slightly below the session limit, discarding
+excess frames. Frames are resized and compressed as needed to meet the resolution and size limits.
+Video streaming runs in a separate task to avoid blocking the pipeline.
 
-A session ends when the pipeline ends, or when the camera sends nothing for 30 seconds. Then the next
-video frame opens a new one, and each session is an analysis of its own. When a session can't be had
-(no capacity, say), the service retries with backoff and reports an error after three failures in a row.
-A refusal that retrying won't change, such as a bad key or no processing allowance left, is reported as
-an error that leaves the service unusable.
+A session ends when the pipeline terminates or no video frames are received for 30 seconds. The next
+video frame starts a new session. Each session corresponds to a separate analysis. If a session
+cannot be opened (e.g., due to insufficient capacity), the service retries with backoff and reports
+an error after three consecutive failures. Non-recoverable errors, such as an invalid API key or
+exhausted processing allowance, leave the service unavailable.
 
 ## Configuration
 
-### Constructor Parameters
+### `EmotiSenseLiveService`
 
 | Parameter               | Type  | Default                       | Description                                                                 |
 | ----------------------- | ----- | ----------------------------- | --------------------------------------------------------------------------- |
 | `api_key`               | `str` | `$EMOTISENSE_API_KEY`         | EmotiSense API key                                                          |
 | `base_url`              | `str` | `"https://api.emotisense.ai"` | API base URL                                                                |
-| `tracking_mode`         | `str` | `"single_face"`               | Face tracking mode: `single_face` is the only one                           |
-| `detection_sensitivity` | `str` | `"medium"`                    | How readily facial movements are reported: `very_low`, `low`, `medium`, `high`, `very_high` |
-| `face_notes`            | `bool`| `True`                        | Whether to push the note on the user's face before each final transcription |
-| `face_note_max_age_s`   | `float`| `25.0`                       | How far back a note goes, in seconds; raise it if the bot's replies run longer than about 20 s |
+| `tracking_mode`         | `str` | `"single_face"`               | Face tracking mode; only `single_face` is supported                           |
+| `detection_sensitivity` | `str` | `"medium"`                    | Sensitivity of facial movement detection: `very_low`, `low`, `medium`, `high`, `very_high` |
+
+### `EmotiSenseFaceExtension`
+
+| Parameter    | Type              | Default                       | Description                                                           |
+| ------------ | ----------------- | ----------------------------- | --------------------------------------------------------------------- |
+| `max_age_s`  | `float`           | `300.0`                       | Maximum age of results included in a turn, in seconds; serves as a fallback for long turns |
+| `reading`    | `str \| None`     | `FaceInstructions.READING`    | Instructions for interpreting facial expression analysis results                           |
+| `responding` | `str \| None`     | `FaceInstructions.RESPONDING` | Instructions for incorporating facial expression information into responses; alternatively, `FaceInstructions.RESPONDING_QUIET` |
+| `disclosure` | `str \| None`     | `FaceInstructions.DISCLOSURE` | Instructions governing what the LLM discloses to users                                     |
+| `deployment` | `str \| None`     | `FaceInstructions.DEPLOYMENT` | Information about the application's video handling and user controls; customize for your deployment |
+| `rcs`        | `str \| None`     | `FaceInstructions.RCS`        | Instructions on where to find the RCS annotation of the user's speech, if present |
+| `guidance`   | `Sequence[str]`   | `()`                          | Additional instructions appended after the other sections                  |
+
+See [Changing what the LLM is told](#changing-what-the-llm-is-told).
 
 ## Your users' video
 
-The service sends the user's camera to the EmotiSense API, and each session's full result is kept as an
-analysis on your account. Tell your users, and check that this fits your privacy terms. A session is
-billed like a video, by the seconds it analysed, from its first frame to its last. See the
-[EmotiSense platform](https://platform.emotisense.ai) for prices.
+The service transmits video from the user's camera to the EmotiSense API. Inform your users of this
+and ensure that the use of the API is consistent with your application's privacy terms.
 
 ## Examples
 
-See [`examples/bot.py`](examples/bot.py) for a voice agent you talk to in the browser with your camera on.
-It uses Deepgram for speech to text and text to speech, and Claude (Haiku 5.5) for the LLM.
+See [`examples/bot.py`](examples/bot.py) for an example of a browser-based voice agent with facial
+expression analysis. It uses Deepgram for speech-to-text, OpenAI for the LLM, and Cartesia for
+text-to-speech.
 
 ```bash
 git clone https://github.com/EmotiSenseAI/pipecat-emotisense.git
@@ -198,17 +280,20 @@ cp examples/env.example .env   # then fill in the keys
 uv run examples/bot.py
 ```
 
-Open http://localhost:7860/client, turn your camera on and talk. The bot logs each note the LLM gets,
-as `Note: ...`, and the likeliest expression about every two seconds, as `Face face_1: ...`.
+Open http://localhost:7860/client and enable the camera using the camera button (the camera is off by
+default in the Pipecat client). You can then start a conversation with the agent. The agent logs the
+facial expression summary provided to the LLM at each turn as `the user's face this turn: ...`, and
+the most likely facial expression approximately every two seconds as `Face face_1: ...`.
 
-## Running Tests
+## Development
 
 ```bash
 uv sync --group dev
 uv run pytest
+uv run ruff check
 ```
 
-The tests need no credentials: they run against a local stand-in for the live API that enforces its limits.
+The tests run against a local mock of the live API that enforces the session limits. No API credentials are required.
 
 ## License
 

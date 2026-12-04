@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to **pipecat-emotisense** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - Unreleased
+
+First release. Requires Pipecat 1.17 or later and Python 3.11 or later.
+
+### Added
+
+- `EmotiSenseLiveService`: streams the user's camera to the EmotiSense live API and pushes each
+  per-frame result downstream as an `EmotiSenseResultFrame`. It keeps every frame within the
+  session's limits (frame rate, resolution and size), opens a session only once video arrives, and
+  opens a new one when a session ends, with backoff on failures.
+- `EmotiSenseStatusFrame`: pushed when the service stops reading the user's face (no API key, a
+  refused or unavailable session) and when it works again.
+- `EmotiSenseFaceExtension`: an LLM extension that tells the LLM, in each user message, what the
+  user's face showed while the bot spoke, in the pause after and while the user spoke, and adds to
+  the system instruction how to read it. It works alongside Pipecat's expressive conversation.
+- `FaceInstructions`: the parts of that system instruction, to replace or extend.
+- An example voice agent (`examples/bot.py`) with Deepgram, OpenAI and Cartesia, each on Pipecat's
+  default model.
+
+[0.1.0]: https://github.com/EmotiSenseAI/pipecat-emotisense/releases/tag/v0.1.0
