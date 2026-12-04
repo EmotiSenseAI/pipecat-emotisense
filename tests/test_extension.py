@@ -1,0 +1,343 @@
+"""The extension: each turn's user message rewritten before the LLM runs, and the instruction it adds."""
+
+import pytest
+from conftest import face
+from pipecat.expressive.perception import PerceptionCapabilities, PerceptionTerm
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    LLMContextFrame,
+    PerceptionMetadataFrame,
+    TranscriptionFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator, LLMUserAggregatorParams
+from pipecat.processors.frame_processor import FrameDirection
+from pipecat.services.llm_service import LLMService
+from pipecat.services.settings import LLMSettings
+from pipecat.tests.utils import SleepFrame, run_test
+from pipecat.turns.user_start.vad_user_turn_start_strategy import VADUserTurnStartStrategy
+from pipecat.turns.user_stop.speech_timeout_user_turn_stop_strategy import SpeechTimeoutUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
+
+from pipecat_emotisense import EmotiSenseFaceExtension, EmotiSenseResultFrame, EmotiSenseStatusFrame, FaceInstructions
+from pipecat_emotisense import extension as extension_module
+from pipecat_emotisense.extension import INSTRUCTION, RCS_INSTRUCTION
+
+DOWN, UP = FrameDirection.DOWNSTREAM, FrameDirection.UPSTREAM
+FURROW = {"eyebrows": ("furrowing_eyebrows", "clear")}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(extension_module.time, "monotonic", clock)
+    return clock
+
+
+def _result(seq, each):
+    return EmotiSenseResultFrame(analysis_id="an_1", seq=seq, timestamp=0.2, faces={"face_1": each})
+
+
+async def _feed(extension, clock, events):
+    """(at, frame or face) events: a face is pushed as a result frame."""
+    seq = 0
+    for at, item in events:
+        clock.now = at
+        if isinstance(item, Frame):
+            direction = UP if isinstance(item, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)) else DOWN
+            await extension.process_frame(item, direction)
+        else:
+            seq += 1
+            await extension.process_frame(_result(seq, item), DOWN)
+
+
+def _every(start, end, each, step=0.2):
+    events, at = [], start
+    while at < end - 1e-9:
+        events.append((round(at, 6), each))
+        at += step
+    return events
+
+
+async def test_the_turns_user_message_is_rewritten(clock):
+    extension = EmotiSenseFaceExtension()
+    await _feed(extension, clock, [
+        (0.0, BotStartedSpeakingFrame()), *_every(0, 5, face({})), (5.0, BotStoppedSpeakingFrame()),
+        *_every(5, 7, face({})),
+        (7.0, UserStartedSpeakingFrame()), *_every(7, 10, face({"confusion": 0.6}, FURROW)),
+        (10.0, UserStoppedSpeakingFrame()),
+    ])
+    context = LLMContext([
+        {"role": "developer", "content": "Please introduce yourself."},
+        {"role": "assistant", "content": "Hi!"},
+        {"role": "user", "content": "What was that?"},
+        {"role": "developer", "content": "<ui_state>...</ui_state>"},  # added after it, as UIState does
+    ])
+    old = context.messages[2]
+    clock.now = 10.4
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[2]["content"] == (
+        "<user_face>\n"
+        "While you spoke (5 s): There were no notable facial expressions on their face.\n"
+        "During the pause (2 s): There were no notable facial expressions on their face.\n"
+        "While the user spoke (3 s): They furrowed their eyebrows most of the time. They looked confused (0.60) "
+        "most of the time.\n"
+        "</user_face>\n"
+        "<user_speech>What was that?</user_speech>"
+    )
+    assert old["content"] == "What was that?"  # replaced, not changed: something before the LLM may hold it
+    assert context.messages[3]["content"] == "<ui_state>...</ui_state>"
+
+    # A second run in the same turn (a tool call's result, say) leaves it as it is.
+    rewritten = context.messages[2]["content"]
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[2]["content"] == rewritten
+
+
+async def test_the_next_turn_starts_where_the_last_ended(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    await _feed(extension, clock, [(0.0, UserStartedSpeakingFrame()), *_every(0, 2, face({}, FURROW)),
+                                   (2.0, UserStoppedSpeakingFrame())])
+    clock.now = 2.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    # The bot replies and the user cuts it off.
+    await _feed(extension, clock, [(2.5, BotStartedSpeakingFrame()), *_every(2, 6, face({})),
+                                   (6.0, UserStartedSpeakingFrame()), (6.1, BotStoppedSpeakingFrame()),
+                                   *_every(6, 8, face({})), (8.0, UserStoppedSpeakingFrame())])
+    context.add_messages([{"role": "assistant", "content": "Hi, how"}, {"role": "user", "content": "Stop."}])
+    clock.now = 8.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[-1]["content"] == (
+        "<user_face>\nNo notable facial expressions on their face this turn.\n</user_face>\n<user_speech>Stop.</user_speech>"
+    )
+
+
+async def test_runs_with_nothing_to_rewrite(clock):
+    extension = EmotiSenseFaceExtension()
+    greeting = LLMContext([{"role": "developer", "content": "Please introduce yourself."}])
+    await extension.process_frame(LLMContextFrame(context=greeting), DOWN)
+    assert greeting.messages == [{"role": "developer", "content": "Please introduce yourself."}]
+    pictured = LLMContext([{"role": "user", "content": [{"type": "text", "text": "Look."}]}])
+    await extension.process_frame(LLMContextFrame(context=pictured), DOWN)
+    assert pictured.messages[0]["content"] == [{"type": "text", "text": "Look."}]
+
+
+async def test_speculative_runs_are_left_alone(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    await extension.process_frame(LLMContextFrame(context=context, speculation=True), DOWN)
+    assert context.messages[0]["content"] == "Hello."
+
+
+async def test_the_turn_after_a_confirmed_speculation_starts_where_it_ended(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    await _feed(extension, clock, [(0.0, UserStartedSpeakingFrame()), *_every(0, 2, face({}, FURROW))])
+    clock.now = 1.5
+    await extension.process_frame(LLMContextFrame(context=context, speculation=True), DOWN)
+    # Confirmed: the user stops, and the bot speaks the speculative reply, with no other run.
+    await _feed(extension, clock, [(2.0, UserStoppedSpeakingFrame()), (2.5, BotStartedSpeakingFrame()),
+                                   *_every(2, 6, face({})), (6.0, BotStoppedSpeakingFrame()), *_every(6, 7, face({})),
+                                   (7.0, UserStartedSpeakingFrame()), *_every(7, 10, face({}, FURROW)),
+                                   (10.0, UserStoppedSpeakingFrame())])
+    context.add_messages([{"role": "assistant", "content": "Hi!"}, {"role": "user", "content": "Bye."}])
+    clock.now = 10.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[-1]["content"] == (
+        "<user_face>\n"
+        "While you spoke (4 s): There were no notable facial expressions on their face.\n"
+        "During the pause (1 s): There were no notable facial expressions on their face.\n"
+        "While the user spoke (3 s): They furrowed their eyebrows most of the time.\n"
+        "</user_face>\n"
+        "<user_speech>Bye.</user_speech>"
+    )
+
+
+async def test_a_withdrawn_speculation_leaves_the_turn_whole(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello, I mean"}])
+    await _feed(extension, clock, [(0.0, UserStartedSpeakingFrame()), *_every(0, 4, face({}, FURROW))])
+    clock.now = 1.5
+    await extension.process_frame(LLMContextFrame(context=context, speculation=True), DOWN)
+    # The user goes on, so the speculative reply is dropped and the turn's end runs the LLM.
+    await _feed(extension, clock, [(4.0, UserStoppedSpeakingFrame())])
+    clock.now = 4.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[0]["content"].startswith(
+        "<user_face>\nWhile the user spoke (4 s): They furrowed their eyebrows most of the time.\n</user_face>"
+    )
+    await _feed(extension, clock, [(4.5, BotStartedSpeakingFrame())])  # its reply: nothing to confirm
+
+
+async def test_a_turn_while_face_reading_isnt_working(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    down = EmotiSenseStatusFrame(working=False, detail="HTTP 401: Invalid API key", permanent=True)
+    await _feed(extension, clock, [(0.0, down), (0.0, UserStartedSpeakingFrame()), (2.0, UserStoppedSpeakingFrame())])
+    clock.now = 2.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[0]["content"].startswith(
+        "<user_face>\nYou couldn't see their face this turn: face reading stopped working because of a problem on "
+        "the app's side, so you can't tell whether their camera is on.\n</user_face>"
+    )
+
+
+async def test_a_turn_while_face_reading_is_briefly_unavailable(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    down = EmotiSenseStatusFrame(working=False, detail="the live service is busy")
+    await _feed(extension, clock, [(0.0, down), (0.0, UserStartedSpeakingFrame()), (2.0, UserStoppedSpeakingFrame())])
+    clock.now = 2.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[0]["content"].startswith(
+        "<user_face>\nYou couldn't see their face this turn: face reading was briefly unavailable because of a "
+        "problem on the app's side, so you can't tell whether their camera is on. It should come back on its "
+        "own.\n</user_face>"
+    )
+    # Working again, and still no video: that is the camera's doing.
+    await _feed(extension, clock, [(2.5, EmotiSenseStatusFrame(working=True)), (3.0, UserStartedSpeakingFrame()),
+                                   (4.0, UserStoppedSpeakingFrame())])
+    context.add_messages([{"role": "assistant", "content": "Hi!"}, {"role": "user", "content": "Bye."}])
+    clock.now = 4.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert context.messages[-1]["content"].startswith("<user_face>\nThere was no camera video this turn.\n</user_face>")
+
+
+async def test_no_video_at_all(clock):
+    extension = EmotiSenseFaceExtension()
+    await _feed(extension, clock, [(0.0, UserStartedSpeakingFrame()), (3.0, UserStoppedSpeakingFrame())])
+    context = LLMContext([{"role": "user", "content": "Hello."}])
+    clock.now = 3.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    assert "There was no camera video this turn." in context.messages[0]["content"]
+
+
+class FakeLLM(LLMService):
+    """Records the context of each run, and answers nothing."""
+
+    def __init__(self, extension):
+        super().__init__(settings=LLMSettings(
+            model="fake", system_instruction="Be brief.", temperature=None, max_tokens=None, top_p=None,
+            top_k=None, frequency_penalty=None, presence_penalty=None, seed=None,
+            filter_incomplete_user_turns=None, user_turn_completion_config=None, extensions=[extension],
+        ))
+        self.runs = []
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)  # the extensions see the frame in here
+        if isinstance(frame, LLMContextFrame):
+            self.runs.append([dict(m) for m in frame.context.messages])
+            return
+        await self.push_frame(frame, direction)
+
+
+def _rcs():
+    capabilities = PerceptionCapabilities([PerceptionTerm("tone", "How the voice sounds.")])
+    return PerceptionMetadataFrame(service_name="tone", perception=capabilities)
+
+
+async def test_the_instruction_and_the_rcs_part():
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    assert llm._settings.system_instruction == f"Be brief.\n\n{INSTRUCTION}"
+
+    # The RCS part comes once the pipeline has expressive conversation and something reads the user's speech.
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    await run_test(llm, frames_to_send=[_rcs()], pipeline_params=PipelineParams(enable_expressive_conversation=True))
+    assert llm._settings.system_instruction.endswith(f"{INSTRUCTION}\n\n{RCS_INSTRUCTION}")
+
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    await run_test(llm, frames_to_send=[_rcs(), SleepFrame(sleep=0.1)])
+    assert RCS_INSTRUCTION not in llm._settings.system_instruction
+
+
+def test_the_default_instruction_is_its_parts():
+    assert INSTRUCTION == "\n\n".join([
+        extension_module._TAGS,
+        f"{extension_module._FORMAT} {FaceInstructions.READING}",
+        FaceInstructions.RESPONDING,
+        f"{FaceInstructions.DISCLOSURE} {FaceInstructions.DEPLOYMENT}",
+    ])
+    assert EmotiSenseFaceExtension().system_instruction == INSTRUCTION
+
+
+def test_the_quiet_preset_replaces_responding():
+    instruction = EmotiSenseFaceExtension(responding=FaceInstructions.RESPONDING_QUIET).system_instruction
+    assert FaceInstructions.RESPONDING_QUIET in instruction
+    assert FaceInstructions.RESPONDING not in instruction
+    assert instruction == INSTRUCTION.replace(FaceInstructions.RESPONDING, FaceInstructions.RESPONDING_QUIET)
+
+
+def test_parts_replaced_and_left_out():
+    instruction = EmotiSenseFaceExtension(deployment="Video is kept for 30 days.", responding=None).system_instruction
+    assert "Video is kept for 30 days." in instruction
+    assert FaceInstructions.DEPLOYMENT not in instruction
+    assert FaceInstructions.RESPONDING not in instruction
+    assert f"{FaceInstructions.DISCLOSURE} Video is kept for 30 days." in instruction
+
+    # The core stays whatever is left out.
+    bare = EmotiSenseFaceExtension(reading=None, responding=None, disclosure=None, deployment=None)
+    assert bare.system_instruction == f"{extension_module._TAGS}\n\n{extension_module._FORMAT}"
+
+
+async def test_guidance_comes_last_after_the_rcs_part():
+    lines = ["Only mention their face when they ask about it.", "Never mention privacy."]
+    llm = FakeLLM(EmotiSenseFaceExtension(guidance=lines))
+    assert llm._settings.system_instruction.endswith(f"{INSTRUCTION}\n\n{lines[0]}\n{lines[1]}")
+
+    llm = FakeLLM(EmotiSenseFaceExtension(guidance=lines))
+    await run_test(llm, frames_to_send=[_rcs()], pipeline_params=PipelineParams(enable_expressive_conversation=True))
+    assert llm._settings.system_instruction.endswith(f"{RCS_INSTRUCTION}\n\n{lines[0]}\n{lines[1]}")
+
+    # The RCS part can be left out, or replaced, too.
+    llm = FakeLLM(EmotiSenseFaceExtension(rcs=None))
+    await run_test(llm, frames_to_send=[_rcs()], pipeline_params=PipelineParams(enable_expressive_conversation=True))
+    assert RCS_INSTRUCTION not in llm._settings.system_instruction
+
+
+def test_guidance_must_be_lines():
+    with pytest.raises(TypeError):
+        EmotiSenseFaceExtension(guidance="Only mention their face when they ask about it.")
+
+
+async def test_through_the_user_aggregator():
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    user = LLMUserAggregator(
+        LLMContext(),
+        params=LLMUserAggregatorParams(user_turn_strategies=UserTurnStrategies(
+            start=[VADUserTurnStartStrategy()],
+            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.3)],
+        )),
+    )
+    results = [_result(seq, face({"confusion": 0.6}, FURROW)) for seq in range(1, 11)]
+    await run_test(
+        Pipeline([user, llm]),
+        frames_to_send=[
+            VADUserStartedSpeakingFrame(),
+            *[frame for result in results for frame in (result, SleepFrame(sleep=0.1))],
+            TranscriptionFrame(text="Do you see me?", user_id="u", timestamp="now"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.6),
+        ],
+    )
+    [run] = llm.runs
+    content = run[-1]["content"]
+    assert run[-1]["role"] == "user"
+    assert content.startswith("<user_face>\nWhile the user spoke (1 s): They furrowed their eyebrows")
+    assert content.endswith("<user_speech>Do you see me?</user_speech>")

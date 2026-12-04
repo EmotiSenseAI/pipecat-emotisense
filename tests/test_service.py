@@ -1,6 +1,5 @@
 """End to end against a fake live service that enforces routers/live.py's limits."""
 
-import asyncio
 import collections
 import io
 import json
@@ -14,14 +13,13 @@ from pipecat.frames.frames import (
     InputImageRawFrame,
     LLMMessagesAppendFrame,
     TranscriptionFrame,
-    UserStartedSpeakingFrame,
 )
 from pipecat.tests.utils import SleepFrame, run_test
 from websockets.asyncio.server import serve
 
-from pipecat_emotisense import EmotiSenseLiveService, EmotiSenseResultFrame
+from pipecat_emotisense import EmotiSenseLiveService, EmotiSenseResultFrame, EmotiSenseStatusFrame
 from pipecat_emotisense import service as service_module
-from pipecat_emotisense.api import LiveSessionGrant, SessionRefused
+from pipecat_emotisense.api import LiveSessionGrant, SessionRefused, SessionUnavailable
 
 # routers/live.py and config/settings.py.
 BURST = 10
@@ -118,13 +116,17 @@ def _at_30fps(seconds, frame):
 @pytest.mark.parametrize("live", [5, 2], indirect=True)
 async def test_30fps_1080p_camera_stays_within_the_service_limits(live):
     seconds = 4
+    began = time.monotonic()
     down, up = await run_test(
         EmotiSenseLiveService(api_key="key"),
         frames_to_send=[*_at_30fps(seconds, _camera()), SleepFrame(sleep=0.3)],
     )
+    # The camera ran longer than `seconds` where sleeps overshoot (by over a third on Windows, whose
+    # timer ticks every 15.6 ms), and the service sends by the real time: the cap is the time it took.
+    elapsed = time.monotonic() - began
     assert live.refused == [] and live.throttled == 0 and live.closed_with is None
     # The first frame opens the session and isn't sent, then about 90% of the rate.
-    assert live.fps * 0.9 * (seconds - 1) <= live.accepted <= live.fps * seconds
+    assert live.fps * 0.9 * (seconds - 1) <= live.accepted <= live.fps * elapsed
     results = [f for f in down if isinstance(f, EmotiSenseResultFrame)]
     assert len(results) == live.accepted
     assert results[0].analysis_id == "an_1" and "face_1" in results[0].faces
@@ -142,41 +144,17 @@ async def test_portrait_camera_is_scaled_to_fit(live):
 
 
 @pytest.mark.parametrize("live", [5], indirect=True)
-async def test_a_note_on_the_face_goes_ahead_of_each_transcription(live):
+async def test_transcriptions_pass_through_with_no_notes(live):
+    # Telling the LLM about the face is EmotiSenseFaceExtension's job now, in the LLM service.
     down, _ = await run_test(
         EmotiSenseLiveService(api_key="key"),
         frames_to_send=[
             *_at_30fps(1.5, _camera()),
             SleepFrame(sleep=0.3),
             TranscriptionFrame(text="hello there", user_id="u", timestamp="now"),
-            TranscriptionFrame(text="right after", user_id="u", timestamp="now"),
-            UserStartedSpeakingFrame(),  # a system frame, which can overtake a queued transcription
         ],
     )
-    spoken = [f for f in down if isinstance(f, (LLMMessagesAppendFrame, TranscriptionFrame))]
-    note, first, second = spoken  # none before the second: no results since the first
-    assert isinstance(first, TranscriptionFrame) and isinstance(second, TranscriptionFrame)
-    assert note.run_llm is False
-    [message] = note.messages
-    assert message["role"] == "developer"
-    assert "Camera note, not the user's words" in message["content"]
-    assert "steady friendliness around 0.50" in message["content"]
-
-
-@pytest.mark.parametrize("live", [5], indirect=True)
-async def test_face_notes_can_be_turned_off(live):
-    service = EmotiSenseLiveService(api_key="key", face_notes=False)
-    down, _ = await run_test(
-        service,
-        frames_to_send=[
-            *_at_30fps(1.5, _camera()),
-            SleepFrame(sleep=0.3),
-            TranscriptionFrame(text="hello there", user_id="u", timestamp="now"),
-            *_at_30fps(1, _camera()),
-            SleepFrame(sleep=0.3),
-        ],
-    )
-    assert not service._timeline._samples  # results aren't kept for notes that won't be sent
+    assert [f.text for f in down if isinstance(f, TranscriptionFrame)] == ["hello there"]
     assert not [f for f in down if isinstance(f, LLMMessagesAppendFrame)]
     assert [f for f in down if isinstance(f, EmotiSenseResultFrame)]
 
@@ -186,13 +164,46 @@ async def test_refused_reservation_is_a_permanent_error(monkeypatch):
         raise SessionRefused("reserving a live session failed with HTTP 401: bad key")
 
     monkeypatch.setattr(service_module, "reserve_session", reserve)
-    _, up = await run_test(EmotiSenseLiveService(api_key="key"), frames_to_send=[_camera(), SleepFrame(sleep=0.2)])
+    down, up = await run_test(EmotiSenseLiveService(api_key="key"), frames_to_send=[_camera(), SleepFrame(sleep=0.2)])
     errors = [f for f in up if isinstance(f, ErrorFrame)]
     assert len(errors) == 1 and "401" in errors[0].error
+    # Downstream, for the extension: it stopped working, for good.
+    [status] = [f for f in down if isinstance(f, EmotiSenseStatusFrame)]
+    assert not status.working and status.permanent and "401" in status.detail
 
 
 async def test_missing_api_key_is_reported(monkeypatch):
     monkeypatch.delenv("EMOTISENSE_API_KEY", raising=False)
-    _, up = await run_test(EmotiSenseLiveService(), frames_to_send=[_camera()])
+    down, up = await run_test(EmotiSenseLiveService(), frames_to_send=[_camera()])
     assert any("API key" in f.error for f in up if isinstance(f, ErrorFrame))
+    [status] = [f for f in down if isinstance(f, EmotiSenseStatusFrame)]
+    assert not status.working and status.permanent and "API key" in status.detail
+
+
+@pytest.mark.parametrize("live", [5], indirect=True)
+async def test_unavailable_then_working_again_is_told_downstream(live, monkeypatch):
+    grant, calls = service_module.reserve_session, []
+
+    async def reserve(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise SessionUnavailable("no capacity", retry_after=0.1)
+        return await grant(*args)
+
+    monkeypatch.setattr(service_module, "reserve_session", reserve)
+    down, _ = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)],
+    )
+    statuses = [(f.working, f.permanent) for f in down if isinstance(f, EmotiSenseStatusFrame)]
+    assert statuses == [(False, False), (True, False)]
+    assert [f for f in down if isinstance(f, EmotiSenseResultFrame)]
+
+
+@pytest.mark.parametrize("live", [5], indirect=True)
+async def test_no_status_while_it_works(live):
+    down, _ = await run_test(
+        EmotiSenseLiveService(api_key="key"), frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)]
+    )
+    assert not [f for f in down if isinstance(f, EmotiSenseStatusFrame)]
 
