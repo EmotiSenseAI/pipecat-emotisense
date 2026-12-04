@@ -1,14 +1,19 @@
 [project]
 name = "pipecat-emotisense"
 version = "0.1.0"
-description = "EmotiSense facial expression recognition for Pipecat agents, as result frames and notes for the LLM"
+description = "EmotiSense facial expression recognition for Pipecat agents, as result frames and descriptions the LLM reads"
 readme = "README.md"
 authors = [
   { name="EmotiSense AI", email="accounts@emotisense.ai" },
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "pipecat-ai>=1.17.0",
+    "pipecat-ai>=1.17.0,<2",
+    # Imported directly; Pipecat needs them too, at these versions.
+    "aiohttp>=3.14.4",
+    "loguru>=0.7.3",
+    "Pillow>=11.1.0",
+    "websockets>=13.1",
 ]
 license = "BSD-2-Clause"
 license-files = ["LICEN[CS]E*"]
@@ -21,14 +26,23 @@ Issues = "https://github.com/EmotiSenseAI/pipecat-emotisense/issues"
 dev = [
     "pytest>=8",
     "pytest-asyncio>=1",
+    "ruff>=0.17",
     # For the example.
-    "pipecat-ai[anthropic,deepgram,runner,silero,webrtc]>=1.17.0",
+    "pipecat-ai[cartesia,deepgram,openai,runner,silero,webrtc]>=1.17.0",
     "python-dotenv>=1",
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+# Linting only, for real errors (syntax, undefined or unused names); the code isn't formatted with ruff.
+[tool.ruff]
+include = ["src/**/*.py", "tests/**/*.py", "examples/**/*.py"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
