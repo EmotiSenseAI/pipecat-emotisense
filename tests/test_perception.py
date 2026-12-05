@@ -1,130 +1,220 @@
 from conftest import face, recorded
 
-from pipecat_emotisense.perception import FaceTimeline
+from pipecat_emotisense.perception import BOT, PAUSE, USER, FaceTimeline, Part, describe_turn
 
-FURROW = {"eyebrows": ("furrowing_eyebrows", "slight")}
-PREFIX = "Camera note, not the user's words: the user's face over the "
+STEP = 0.2  # a result every 0.2 s
+CALM = face({})
+FURROW = {"eyebrows": ("furrowing_eyebrows", "clear")}
 
 
-def _timeline(samples, step=0.22):
-    """A timeline of (face, at) pairs, at `step` seconds apart unless given."""
-    timeline = FaceTimeline()
-    for index, sample in enumerate(samples):
-        timeline.add({"face_1": sample}, index * step)
+def _results(*spans, start=0.0):
+    """(seconds, face or None for no result) spans -> (at, faces) results, STEP apart."""
+    results, at = [], start
+    for seconds, each in spans:
+        for _ in range(round(seconds / STEP)):
+            if each is not None:
+                results.append((at, {"face_1": each}))
+            at += STEP
+    return results
+
+
+def _told(*spans):
+    """What a single part covering the spans tells, without its label (a whole turn's line has none)."""
+    results = _results(*spans)
+    length = round(sum(seconds for seconds, _ in spans) / STEP) * STEP
+    return describe_turn(results, [Part(USER, 0.0, length)]).split(": ", 1)[-1]
+
+
+def test_recorded_session():
+    results = [(r["timestamp"], r["faces"]) for r in recorded("demo_short_2.json")]
+    parts = [Part(BOT, 0, 12), Part(PAUSE, 12, 15), Part(USER, 15, results[-1][0] + 0.5)]
+    assert describe_turn(results, parts) == (
+        "While you spoke (12 s): They slightly furrowed their eyebrows for a brief moment. They looked friendly "
+        "(0.53). Their expressions weren't visible yet for 45% of it, as the camera had just started.\n"
+        "During the pause (3 s): There were no notable facial expressions on their face.\n"
+        "While the user spoke (11 s): There were no notable facial expressions on their face."
+    )
+
+
+def test_one_clause_per_duration_mark():
+    told = _told(
+        (6, face({"confusion": 0.6, "frustration": 0.5}, FURROW)),
+        (2, face({"surprise": 0.5}, {"eyebrows": ("raising_eyebrows", "slight")})),
+        (0.6, face({"joy": 0.4}, {"mouth": ("smiling", "clear")})),
+        (1.4, CALM),
+    )
+    assert told == (
+        "They furrowed their eyebrows most of the time; they slightly raised their eyebrows; they smiled for a "
+        "brief moment. They looked confused (0.60) and frustrated (0.50) most of the time; they looked surprised "
+        "(0.50); they looked happy (0.40) for a brief moment."
+    )
+
+
+def test_most_of_the_time_needs_two_seconds():
+    # Over half of a 3 s part, but under 2 s.
+    assert _told((1.8, face({}, FURROW)), (1.2, CALM)) == "They furrowed their eyebrows."
+
+
+def test_strength_says_slightly_and_nothing_else():
+    assert _told((2, face({}, {"eyebrows": ("furrowing_eyebrows", "strong")})), (3, CALM)) == "They furrowed their eyebrows."
+    assert _told((2, face({}, {"eyebrows": ("furrowing_eyebrows", "slight")})), (3, CALM)) == (
+        "They slightly furrowed their eyebrows."
+    )
+    # The peak decides: slight, then clear, is clear.
+    assert _told((1, face({}, {"eyebrows": ("furrowing_eyebrows", "slight")})), (1, face({}, FURROW)), (3, CALM)) == (
+        "They furrowed their eyebrows."
+    )
+
+
+def test_a_qualifier_names_the_movement_when_it_covers_most_of_it():
+    assert _told((3, face({}, {"mouth": ("smiling", "restrained")})), (1, face({}, {"mouth": ("smiling", "clear")})),
+                 (6, CALM)) == "They gave a restrained smile."
+    assert _told((2, face({}, {"mouth": ("smiling", "restrained")})), (2, face({}, {"mouth": ("smiling", "clear")})),
+                 (6, CALM)) == "They smiled."
+    assert _told((2, face({}, {"eyebrows": ("raising_eyebrows", "inner")})), (3, CALM)) == (
+        "They raised the inner ends of their eyebrows."
+    )
+
+
+def test_names_this_version_doesnt_know_are_still_told():
+    tilt = {"eyebrows": ("head_tilting", "clear")}
+    assert _told((3, face({"boredom": 0.5, "confusion": 0.6}, {**tilt, "mouth": ("smiling", "clear")})), (2, CALM)) == (
+        "They showed head tilting and smiled most of the time. They looked confused (0.60) and showed signs of "
+        "boredom (0.50) most of the time."
+    )
+    assert _told((2, face({}, {"eyebrows": ("head_tilting", "slight")})), (3, CALM)) == "They showed slight head tilting."
+    # Only numbers are scores.
+    assert _told((3, face({"friendliness": 0.5, "notes": "x", "flag": True}))) == (
+        "They looked friendly (0.50) most of the time."
+    )
+
+
+def test_an_interpretation_needs_two_results_in_a_row_at_the_floor():
+    flicker = [(STEP, face({"confusion": 0.9})), (STEP, CALM)] * 5
+    assert _told(*flicker) == "No notable facial expressions on their face this turn."
+    assert _told((0.4, face({"confusion": 0.36})), (4.6, CALM)) == "They looked confused (0.36) for a brief moment."
+    assert _told((2, face({"confusion": 0.34})), (3, CALM)) == "No notable facial expressions on their face this turn."
+
+
+def test_at_most_five_of_each_by_time_shown():
+    labels = ["joy", "surprise", "concentration", "concern", "confusion", "fear"]
+    spans = [(1.2 + 0.2 * i, face({label: 0.5})) for i, label in enumerate(labels)]
+    told = _told(*spans)
+    assert "happy" not in told  # the shortest
+    assert told.index("afraid") < told.index("confused") < told.index("surprised")
+
+
+def test_overall_direction_when_clear_and_held():
+    negative = face({}, characteristics={"negativity": 0.6, "positivity": 0.0})
+    assert _told((2, negative), (3, CALM)).endswith("Overall their expression was negative.")
+    positive = face({}, characteristics={"negativity": 0.05, "positivity": 0.7})
+    assert _told((2, positive), (3, CALM)).endswith("Overall their expression was positive.")
+    mixed = face({}, characteristics={"negativity": 0.6, "positivity": 0.3})
+    assert "Overall" not in _told((2, mixed), (3, CALM))
+    one_result = [(STEP, negative), (STEP, CALM)] * 5
+    assert "Overall" not in _told(*one_result)
+
+
+def test_not_seeing_their_expressions():
+    covered = face(available=False, reason="excessive_occlusion")
+    turned = face(available=False, reason="non_frontal_pose")
+    assert _told((4, covered), (6, CALM)) == (
+        "Their face was covered for 40% of it. Otherwise, there were no notable facial expressions on their face."
+    )
+    assert _told((2, covered), (6, CALM)) == "No notable facial expressions on their face this turn."  # under 30%
+    assert _told((2.4, covered), (1.6, turned), (6, CALM)) == (
+        "You couldn't make out their expressions for 40% of it (face covered for 24%, not facing the camera for "
+        "16%). Otherwise, there were no notable facial expressions on their face."
+    )
+    # The last result before the video stops stands for up to a second of the gap.
+    assert _told((4, turned), (4, None)) == (
+        "You couldn't make out their expressions throughout (not facing the camera for 60%, no camera video for 40%)."
+    )
+    assert _told((3, face(available=False, reason="landmarks_unavailable")), (7, CALM)).startswith(
+        "You couldn't make out their expressions for 30% of it."
+    )
+
+
+def test_small_reasons_are_left_out_but_still_count():
+    covered = face(available=False, reason="excessive_occlusion")
+    turned = face(available=False, reason="non_frontal_pose")
+    calibrating = face(available=False)
+    # 26% + 6%: told, as the 26%.
+    assert _told((2.6, covered), (0.6, turned), (6.8, CALM)).startswith("Their face was covered for 26% of it.")
+    # All under 10%, 32% together.
+    spans = [(0.8, covered), (0.8, turned), (0.8, calibrating), (0.8, face(available=False, reason="other")), (6.8, CALM)]
+    assert _told(*spans).startswith("You couldn't make out their expressions for 32% of it, for various reasons.")
+
+
+def test_occlusion_keeps_the_movements():
+    told = _told((4, face({"confusion": 0.6}, FURROW, interpretation_reason="excessive_occlusion")), (6, CALM))
+    assert told == "They furrowed their eyebrows. Their face was covered for 40% of it."
+
+
+def test_looking_away():
+    assert _told((4, face({}, looking_away=True)), (6, face({}, looking_away=False))) == (
+        "There were no notable facial expressions on their face. They looked away for 40% of it."
+    )
+
+
+def test_a_turn_with_nothing_or_no_video():
+    parts = [Part(BOT, 0, 5), Part(PAUSE, 5, 7), Part(USER, 7, 10)]
+    assert describe_turn(_results((10, CALM)), parts) == "No notable facial expressions on their face this turn."
+    assert describe_turn([], parts) == "There was no camera video this turn."
+
+
+def test_a_short_part_with_nothing_is_left_out():
+    results = _results((5, face({}, FURROW)), (0.6, CALM), (3, face({}, FURROW)))
+    told = describe_turn(results, [Part(BOT, 0, 5), Part(PAUSE, 5, 5.6), Part(USER, 5.6, 8.6)])
+    assert "pause" not in told
+    assert told.startswith("While you spoke (5 s): They furrowed their eyebrows most of the time.\nWhile the user spoke")
+
+
+def _timeline(events, until):
+    """Feed (at, what) events, with a calm result every STEP, and return the timeline."""
+    timeline, index, at = FaceTimeline(), 0, 0.0
+    while at <= until:
+        while index < len(events) and events[index][0] <= at:
+            when, what = events[index]
+            who, on = what.split()
+            (timeline.bot_speaking if who == "bot" else timeline.user_speaking)(on == "on", when)
+            index += 1
+        timeline.add({"face_1": CALM}, at)
+        at = round(at + STEP, 6)
     return timeline
 
 
-def test_recorded_session_tells_the_fade_and_the_brow_furrow():
-    timeline = FaceTimeline()
-    results = recorded("demo_short_2.json")
-    for result in results:
-        timeline.add(result["faces"], result["timestamp"])
-    note = timeline.note(results[-1]["timestamp"] + 0.5)
-    print(note)
-    assert note.startswith(PREFIX + "21 s before their next message")
-    assert "friendliness fading from 0.4" in note and "to 0.00" in note
-    assert "furrowing eyebrows (slight) 17 s before, with confusion 0.28 and concentration 0.27" in note
+def test_parts_of_a_turn():
+    timeline = _timeline([(1, "bot on"), (6, "bot off"), (8, "user on"), (10, "user off")], 10.2)
+    assert timeline.parts(10.4) == [Part(BOT, 0.0, 6), Part(PAUSE, 6, 8), Part(USER, 8, 10.4)]
+    timeline.describe(10.4)
+    # The next turn: the bot interrupted, the same instant it stops.
+    for at, what in [(11, "bot on"), (13, "user on"), (13, "bot off"), (14, "user off")]:
+        (timeline.bot_speaking if what.startswith("bot") else timeline.user_speaking)(what.endswith("on"), at)
+    assert timeline.parts(14.2) == [Part(BOT, 10.4, 13, interrupted=True), Part(USER, 13, 14.2)]
 
 
-def test_steady_and_neutral_baselines():
-    assert "steady friendliness around 0.50" in _timeline([face()] * 10).note(3)
-    assert "neutral throughout" in _timeline([face({"joy": 0.05})] * 10).note(3)
+def test_a_turn_without_the_bot_speaking_is_the_users_alone():
+    timeline = _timeline([(2, "user on"), (4, "user off")], 4)
+    assert timeline.parts(4.2) == [Part(USER, 2, 4.2)]
 
 
-def test_a_shift_between_interpretations():
-    samples = [face({"friendliness": 0.5})] * 5 + [face({"confusion": 0.4})] * 5
-    assert "friendliness 0.50 at first, then confusion 0.40" in _timeline(samples).note(3)
+def test_a_turn_whose_user_speaking_wasnt_seen():
+    timeline = _timeline([(1, "bot on"), (5, "bot off")], 7)
+    assert timeline.parts(7) == [Part(BOT, 0.0, 5), Part(USER, 5, 7)]
 
 
-def test_moments_bridge_short_gaps_and_drop_flickers():
-    calm = face({"friendliness": 0.3})
-    frown = face({"confusion": 0.3, "concentration": 0.2}, FURROW)
-    # A furrow with one result missing (0.44 s gap) is one moment; a lone result is a flicker.
-    samples = [frown, frown, calm, frown, calm, calm, calm, calm, face({"joy": 0.6}, {"mouth": ("smiling", "clear")})]
-    note = _timeline(samples).note(2)
-    assert note.count("furrowing eyebrows") == 1
-    assert "smiling" not in note
-    assert "with confusion 0.30" in note and "concentration" not in note  # 0.2 < 0.8 x 0.3
+def test_the_bot_still_speaking_at_the_turn_start():
+    timeline = _timeline([(1, "bot on")], 3)
+    timeline.describe(3)  # the bot speaks on
+    timeline.user_speaking(True, 4)
+    timeline.bot_speaking(False, 4.1)
+    assert timeline.parts(5) == [Part(BOT, 3, 4, interrupted=True), Part(USER, 4, 5)]
 
 
-def test_at_most_three_moments_strongest_kept_in_time_order():
-    calm = face({"friendliness": 0.3})
-    samples = []
-    for region, movement, strength in [
-        ("eyebrows", "raising_eyebrows", "slight"),
-        ("mouth", "smiling", "strong"),
-        ("nose", "wrinkling_nose", "clear"),
-        ("eyes", "squinting", "strong"),
-    ]:
-        samples += [face({"joy": 0.4}, {region: (movement, strength)})] * 2 + [calm] * 4
-    note = _timeline(samples).note(6)
-    assert "raising eyebrows" not in note
-    assert note.index("smiling") < note.index("wrinkling nose") < note.index("squinting")
-
-
-def test_unreadable_faces_and_empty_windows_say_nothing():
-    timeline = _timeline([face(available=False)] * 5)
-    assert timeline.note(3) is None
-    timeline.add({}, 4)
-    assert timeline.note(5) is None
-
-
-def test_reset_forgets():
-    timeline = _timeline([face()] * 5)
-    timeline.reset()
-    assert timeline.note(3) is None
-
-
-def test_movements_starting_together_are_one_moment():
-    calm = face({"concentration": 0.1})
-    compound = face({"concentration": 0.6}, {"eyebrows": ("furrowing_eyebrows", "slight"), "mouth": ("lips_tucked_in", None)})
-    note = _timeline([calm] * 3 + [compound] * 3 + [calm] * 3).note(3)
-    assert "furrowing eyebrows (slight) and lips tucked in 2 s before, with concentration 0.60" in note
-    assert note.count("concentration 0.60") == 1
-
-
-def _moment(movement, strength, interpretations, region="eyebrows"):
-    return [face(interpretations, {region: (movement, strength)})] * 2 + [face({"friendliness": 0.3})] * 4
-
-
-def test_repeats_are_one_moment_and_leave_room_for_others():
-    samples = (
-        _moment("furrowing_eyebrows", "strong", {"anger": 0.5})
-        + _moment("smiling", "clear", {"joy": 0.6}, region="mouth")
-        + _moment("furrowing_eyebrows", "strong", {"anger": 0.7})
-        + _moment("furrowing_eyebrows", "strong", {"anger": 0.6})
-        + _moment("wrinkling_nose", "clear", {"disgust": 0.4}, region="nose")
-    )
-    note = _timeline(samples, step=0.25).note(7.5)
-    assert "furrowing eyebrows (strong) 3 times, 8 s, 4 s and 3 s before, with anger 0.70" in note
-    # Unmerged, the three frowns would have taken every slot.
-    assert "smiling (clear)" in note and "wrinkling nose (clear)" in note
-    assert note.index("furrowing") < note.index("smiling") < note.index("wrinkling")
-
-
-def test_a_change_of_grade_is_not_a_repeat():
-    samples = _moment("furrowing_eyebrows", "slight", {"anger": 0.3}) + _moment("furrowing_eyebrows", "strong", {"anger": 0.7})
-    note = _timeline(samples).note(3)
-    assert "furrowing eyebrows (slight) 3 s before" in note and "furrowing eyebrows (strong) 2 s before" in note
-
-
-def test_results_older_than_the_cap_are_left_out():
-    early_smile = [face({"joy": 0.7}, {"mouth": ("smiling", "clear")})] * 3
-    calm = [face({"friendliness": 0.3})] * 120  # 30 s at 0.25 s
-    timeline = _timeline(early_smile + calm, step=0.25)
-    note = timeline.note(31.0)
-    assert "over the 25 s before" in note
-    assert "smiling" not in note and "steady friendliness around 0.30" in note
-    assert len(timeline._samples) <= 102  # kept to the cap as results arrive: 25 s at 0.25 s, plus one
-
-
-def test_the_cap_can_be_set():
+def test_old_results_are_left_out():
     timeline = FaceTimeline(max_age_s=10)
-    for index in range(80):  # 20 s at 0.25 s
-        timeline.add({"face_1": face()}, index * 0.25)
-    assert "over the 10 s before" in timeline.note(20.0)
-
-
-def test_a_window_whose_results_all_aged_out_says_nothing():
-    timeline = _timeline([face()] * 4)
-    assert timeline.note(30.0) is None
+    for index in range(100):  # 20 s
+        timeline.add({"face_1": face({}, FURROW) if index < 50 else CALM}, index * STEP)
+    assert timeline.parts(20) == [Part(USER, 10, 20)]
+    assert timeline.describe(20) == "No notable facial expressions on their face this turn."

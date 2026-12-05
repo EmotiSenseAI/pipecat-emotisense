@@ -6,7 +6,14 @@
 
 """EmotiSense facial expression recognition for Pipecat."""
 
-from pipecat_emotisense.frames import EmotiSenseResultFrame
+from pipecat_emotisense.extension import EmotiSenseFaceExtension, FaceInstructions
+from pipecat_emotisense.frames import EmotiSenseResultFrame, EmotiSenseStatusFrame
 from pipecat_emotisense.service import EmotiSenseLiveService
 
-__all__ = ["EmotiSenseLiveService", "EmotiSenseResultFrame"]
+__all__ = [
+    "EmotiSenseFaceExtension",
+    "EmotiSenseLiveService",
+    "EmotiSenseResultFrame",
+    "EmotiSenseStatusFrame",
+    "FaceInstructions",
+]

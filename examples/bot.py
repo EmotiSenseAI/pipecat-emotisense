@@ -7,7 +7,7 @@
 """A voice agent that sees the user's facial expressions, with EmotiSense.
 
 Run it with `uv run examples/bot.py`, open http://localhost:7860/client in a browser,
-turn your camera on and talk.
+turn your camera on with its camera button (Pipecat's client starts with it off) and talk.
 """
 
 import os
@@ -15,7 +15,7 @@ import os
 from dotenv import load_dotenv
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import Frame, LLMMessagesAppendFrame, LLMRunFrame
+from pipecat.frames.frames import Frame, LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -26,13 +26,13 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
+from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.deepgram.stt import DeepgramSTTService
-from pipecat.services.deepgram.tts import DeepgramTTSService
-from pipecat.services.anthropic.llm import AnthropicLLMService
+from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport, TransportParams, VideoInSourceParams
 from pipecat.workers.runner import WorkerRunner
 
-from pipecat_emotisense import EmotiSenseLiveService, EmotiSenseResultFrame
+from pipecat_emotisense import EmotiSenseFaceExtension, EmotiSenseLiveService, EmotiSenseResultFrame
 
 load_dotenv(override=True)
 
@@ -49,14 +49,11 @@ transport_params = {
 
 
 class FaceLogger(FrameProcessor):
-    """Logs the notes the LLM gets, and the likeliest expression about every 2 seconds."""
+    """Logs the likeliest expression about every 2 seconds."""
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if isinstance(frame, LLMMessagesAppendFrame):
-            for message in frame.messages:
-                logger.info(f"Note: {message['content']}")
-        elif isinstance(frame, EmotiSenseResultFrame) and frame.seq % 10 == 0:
+        if isinstance(frame, EmotiSenseResultFrame) and frame.seq % 10 == 0:
             for face_id, face in frame.faces.items():
                 interpretation = face["expression_analysis"]["results"]["facial_interpretation"]
                 if interpretation["status"]["available"]:
@@ -70,23 +67,24 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
 
-    # Reads the user's face from their camera, and notes how it changed ahead of each
-    # user message. Uses EMOTISENSE_API_KEY.
+    # Reads the user's face from their camera. Uses EMOTISENSE_API_KEY.
     faces = EmotiSenseLiveService()
 
-    llm = AnthropicLLMService(
-        api_key=os.environ["ANTHROPIC_API_KEY"],
-        settings=AnthropicLLMService.Settings(
-            model="claude-haiku-5-5",  # fast to first token, which most of a spoken reply's delay is
-            system_instruction="You are a helpful assistant in a voice conversation. A camera note "
-            "before the user's message tells you how their face changed while you spoke and while "
-            "they did: use it to read their reaction, and don't mention it unless it matters. Your "
+    llm = OpenAILLMService(
+        api_key=os.environ["OPENAI_API_KEY"],
+        settings=OpenAILLMService.Settings(
+            system_instruction="You are a helpful assistant in a voice conversation. Your "
             "responses will be spoken aloud, so avoid emojis, bullet points, or other formatting "
-            "that can't be spoken. Keep your responses brief."
+            "that can't be spoken. Keep your responses brief.",
+            # Tells the LLM what the user's face showed, in each user message, and how to read it.
+            extensions=[EmotiSenseFaceExtension()],
         ),
     )
 
-    tts = DeepgramTTSService(api_key=os.environ["DEEPGRAM_API_KEY"])
+    tts = CartesiaTTSService(
+        api_key=os.environ["CARTESIA_API_KEY"],
+        settings=CartesiaTTSService.Settings(voice="86e30c1d-714b-4074-a1f2-1cb6b552fb49"),
+    )
 
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
@@ -98,7 +96,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         [
             transport.input(),
             stt,
-            faces,  # after the STT service, so it sees the transcriptions
+            faces,  # before the user aggregator; its results reach the LLM's extension
             FaceLogger(),
             user_aggregator,
             llm,

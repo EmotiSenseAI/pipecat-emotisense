@@ -8,7 +8,6 @@
 
 import asyncio
 import os
-import time
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -16,9 +15,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputImageRawFrame,
-    LLMMessagesAppendFrame,
     StartFrame,
-    TranscriptionFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.ai_service import AIService
@@ -28,8 +25,7 @@ from websockets.exceptions import ConnectionClosed
 from pipecat_emotisense.api import DEFAULT_BASE_URL, SessionRefused, SessionUnavailable, reserve_session
 from pipecat_emotisense.connection import PERMANENT_CLOSE_CODES, LiveConnection
 from pipecat_emotisense.encoding import encode_jpeg
-from pipecat_emotisense.frames import EmotiSenseResultFrame
-from pipecat_emotisense.perception import MAX_AGE_S, FaceTimeline
+from pipecat_emotisense.frames import EmotiSenseResultFrame, EmotiSenseStatusFrame
 
 FIRST_RETRY_S = 1.0
 MAX_RETRY_S = 30.0
@@ -40,13 +36,13 @@ FAILURES_TO_REPORT = 3
 class EmotiSenseLiveService(AIService):
     """Reads the user's facial expressions from their camera with the EmotiSense live API.
 
-    Goes after the STT service and before the user aggregator. It sends the
-    user's video frames (``InputImageRawFrame``) to the live service, and pushes
-    each result downstream as an :class:`EmotiSenseResultFrame`. Before each
-    final transcription it also pushes a short note for the LLM, as a developer
-    message the user aggregator adds to the context ahead of the user's words:
-    how the user's face changed since the last final transcription (which
-    includes their face while the bot spoke), led by its facial movements.
+    Goes before the user aggregator. It sends the user's video frames
+    (``InputImageRawFrame``) to the live service, and pushes each result
+    downstream as an :class:`EmotiSenseResultFrame`, and an
+    :class:`EmotiSenseStatusFrame` when it stops working, or works again. To tell the LLM what the
+    user's face showed, attach an
+    :class:`~pipecat_emotisense.EmotiSenseFaceExtension` to the LLM service: it
+    reads these frames.
 
     Frames are sent within the limits the service states when the session
     starts, whatever the transport passes on: at most one frame per send
@@ -59,6 +55,8 @@ class EmotiSenseLiveService(AIService):
 
     Example::
 
+        llm = OpenAILLMService(..., settings=OpenAILLMService.Settings(
+            ..., extensions=[EmotiSenseFaceExtension()]))
         pipeline = Pipeline([transport.input(), stt, EmotiSenseLiveService(),
                              user_aggregator, llm, ...])
     """
@@ -70,8 +68,6 @@ class EmotiSenseLiveService(AIService):
         base_url: str = DEFAULT_BASE_URL,
         tracking_mode: str = "single_face",
         detection_sensitivity: str = "medium",
-        face_notes: bool = True,
-        face_note_max_age_s: float = MAX_AGE_S,
         **kwargs,
     ):
         """Initialize the service.
@@ -83,10 +79,6 @@ class EmotiSenseLiveService(AIService):
             tracking_mode: The sessions' tracking mode. ``single_face`` is the only one.
             detection_sensitivity: How readily a facial movement is reported:
                 ``very_low``, ``low``, ``medium``, ``high`` or ``very_high``.
-            face_notes: Whether to push the note on the user's face before each
-                final transcription. The result frames are pushed either way.
-            face_note_max_age_s: How far back a note goes, in seconds. Raise it if
-                the bot's replies run longer than about 20 seconds.
             **kwargs: Additional arguments passed to the parent.
         """
         super().__init__(settings=ServiceSettings(model=None), **kwargs)
@@ -99,9 +91,8 @@ class EmotiSenseLiveService(AIService):
         self._send_task: asyncio.Task | None = None
         self._receive_task: asyncio.Task | None = None
         self._connection: LiveConnection | None = None
-        self._face_notes = face_notes
-        self._timeline = FaceTimeline(face_note_max_age_s)
         self._warned_unreadable = False
+        self._working = True  # as last reported downstream
 
     async def start(self, frame: StartFrame):
         """Start sending video once it arrives.
@@ -142,7 +133,7 @@ class EmotiSenseLiveService(AIService):
         await self._teardown()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
-        """Queue video for the live service, and note the face before each final transcription.
+        """Queue video for the live service.
 
         Args:
             frame: The frame to process.
@@ -150,17 +141,13 @@ class EmotiSenseLiveService(AIService):
         """
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, InputImageRawFrame):
-            if self._send_task:
-                self._latest = frame
-                self._frame_arrived.set()
-        elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
-            if self._face_notes and (note := self._timeline.note(time.monotonic())):
-                # Before the words, so the context has it ahead of the user's message.
-                message = {"role": "developer", "content": note}
-                await self.push_frame(LLMMessagesAppendFrame(messages=[message], run_llm=False))
-            self._timeline.reset()
+        if isinstance(frame, InputImageRawFrame) and self._send_task:
+            self._latest = frame
+            self._frame_arrived.set()
         await self.push_frame(frame, direction)
+        if isinstance(frame, StartFrame) and not self._api_key:
+            # After the start frame, which has to reach the processors after this one first.
+            await self._report(False, "no EmotiSense API key", permanent=True)
 
     async def _send_loop(self) -> None:
         """Send the newest frame each send interval, opening a session when there is none."""
@@ -175,8 +162,10 @@ class EmotiSenseLiveService(AIService):
                     await self._connect()
                 except SessionRefused as error:
                     await self.push_error(f"{self}: {error}", error, force_treat_as_permanent=True)
+                    await self._report(False, str(error), permanent=True)
                     return
                 except SessionUnavailable as error:
+                    await self._report(False, str(error))
                     failures += 1
                     if failures == FAILURES_TO_REPORT:
                         await self.push_error(f"{self}: {error}; still retrying", error)
@@ -186,6 +175,7 @@ class EmotiSenseLiveService(AIService):
                     await asyncio.sleep(wait)
                     continue
                 failures, retry = 0, FIRST_RETRY_S
+                await self._report(True)
                 continue  # the frame in hand is as old as the connect; send the next one
             jpeg = await self._encode(frame, connection)
             if jpeg is None:
@@ -232,10 +222,9 @@ class EmotiSenseLiveService(AIService):
             self._connection = None
         code = connection.close_code
         if code in PERMANENT_CLOSE_CODES:
-            await self.push_error(
-                f"{self}: the live service closed the session ({code} {connection.close_reason})",
-                force_treat_as_permanent=True,
-            )
+            detail = f"the live service closed the session ({code} {connection.close_reason})"
+            await self.push_error(f"{self}: {detail}", force_treat_as_permanent=True)
+            await self._report(False, detail, permanent=True)
             if self._send_task:
                 await self.cancel_task(self._send_task)
                 self._send_task = None
@@ -245,8 +234,6 @@ class EmotiSenseLiveService(AIService):
     async def _handle(self, message: dict, connection: LiveConnection) -> None:
         kind = message.get("type")
         if kind == "frame":
-            if self._face_notes:
-                self._timeline.add(message["faces"], time.monotonic())
             await self.push_frame(
                 EmotiSenseResultFrame(
                     analysis_id=connection.analysis_id,
@@ -259,6 +246,13 @@ class EmotiSenseLiveService(AIService):
             logger.warning(f"{self}: the live service dropped a frame for exceeding its rate")
         elif kind == "error":
             logger.warning(f"{self}: live service error {message.get('code')}: {message.get('detail')}")
+
+    async def _report(self, working: bool, detail: str | None = None, permanent: bool = False) -> None:
+        """Tell the processors downstream whether it is working, when that changes."""
+        if working == self._working and not permanent:
+            return
+        self._working = working
+        await self.push_frame(EmotiSenseStatusFrame(working=working, detail=detail, permanent=permanent))
 
     async def _teardown(self) -> None:
         if self._send_task:
