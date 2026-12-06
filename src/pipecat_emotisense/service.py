@@ -9,6 +9,7 @@
 import asyncio
 import os
 import time
+from typing import Any
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -20,7 +21,6 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.ai_service import AIService
-from pipecat.services.settings import ServiceSettings
 from websockets.exceptions import ConnectionClosed
 
 from pipecat_emotisense.api import (
@@ -32,6 +32,7 @@ from pipecat_emotisense.api import (
 from pipecat_emotisense.connection import PERMANENT_CLOSE_CODES, LiveConnection
 from pipecat_emotisense.encoding import encode_jpeg
 from pipecat_emotisense.frames import EmotiSenseResultFrame, EmotiSenseStatusFrame
+from pipecat_emotisense.settings import EmotiSenseLiveSettings, EmotiSenseUpdateSettingsFrame
 
 FIRST_RETRY_S = 1.0
 MAX_RETRY_S = 30.0
@@ -67,13 +68,16 @@ class EmotiSenseLiveService(AIService):
                              user_aggregator, llm, ...])
     """
 
+    Settings = EmotiSenseLiveSettings
+    _settings: EmotiSenseLiveSettings
+
     def __init__(
         self,
         *,
         api_key: str | None = None,
         base_url: str = DEFAULT_BASE_URL,
         tracking_mode: str = "single_face",
-        detection_sensitivity: str = "medium",
+        settings: EmotiSenseLiveSettings | None = None,
         **kwargs,
     ):
         """Initialize the service.
@@ -83,15 +87,22 @@ class EmotiSenseLiveService(AIService):
                 environment variable.
             base_url: The EmotiSense API's base URL.
             tracking_mode: The sessions' tracking mode. ``single_face`` is the only one.
-            detection_sensitivity: How readily a facial movement is reported:
-                ``very_low``, ``low``, ``medium``, ``high`` or ``very_high``.
+            settings: Settings to change from their defaults, such as
+                ``EmotiSenseLiveService.Settings(detection_sensitivity="high")``. Change them
+                while it runs with an :class:`~pipecat_emotisense.EmotiSenseUpdateSettingsFrame`.
             **kwargs: Additional arguments passed to the parent.
+
+        Raises:
+            ValueError: A setting has a value the live service doesn't know.
         """
-        super().__init__(settings=ServiceSettings(model=None), **kwargs)
+        default_settings = self.Settings(model=None, detection_sensitivity="medium")
+        if settings is not None:
+            settings.check()
+            default_settings.apply_update(settings)
+        super().__init__(settings=default_settings, **kwargs)
         self._api_key = api_key or os.getenv("EMOTISENSE_API_KEY")
         self._base_url = base_url
         self._tracking_mode = tracking_mode
-        self._detection_sensitivity = detection_sensitivity
         self._latest: InputImageRawFrame | None = None  # the newest frame not yet sent
         self._frame_arrived = asyncio.Event()
         self._send_task: asyncio.Task | None = None
@@ -104,6 +115,21 @@ class EmotiSenseLiveService(AIService):
         self._failures = 0
         self._retry = FIRST_RETRY_S
         self._retry_at = 0.0
+        # The session whose first frame is yet to be sent, then whose first result is awaited:
+        # the span between the two is the TTFB it reports.
+        self._ttfb_unsent: LiveConnection | None = None
+        self._ttfb_open: LiveConnection | None = None
+
+    def can_generate_metrics(self) -> bool:
+        """Check whether this service can generate metrics.
+
+        Each session reports its setup (reserving it and waiting for it to be ready) as
+        processing time, and the time from its first frame sent to its first result as TTFB.
+
+        Returns:
+            True, as this service supports metrics.
+        """
+        return True
 
     async def start(self, frame: StartFrame):
         """Start sending video once it arrives.
@@ -144,7 +170,7 @@ class EmotiSenseLiveService(AIService):
         await self._teardown()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
-        """Queue video for the live service.
+        """Queue video for the live service, and apply settings updates meant for it.
 
         Args:
             frame: The frame to process.
@@ -152,6 +178,12 @@ class EmotiSenseLiveService(AIService):
         """
         await super().process_frame(frame, direction)
 
+        if isinstance(frame, EmotiSenseUpdateSettingsFrame) and frame.service in (None, self):
+            if frame.delta is not None:
+                await self._update_settings(frame.delta)
+            elif frame.settings:
+                await self._update_settings(self.Settings.from_mapping(frame.settings))
+            return
         if isinstance(frame, InputImageRawFrame) and self._send_task:
             self._latest = frame
             self._frame_arrived.set()
@@ -159,6 +191,33 @@ class EmotiSenseLiveService(AIService):
         if isinstance(frame, StartFrame) and not self._api_key:
             # After the start frame, which has to reach the processors after this one first.
             await self._report(False, "no EmotiSense API key", permanent=True)
+
+    async def _update_settings(self, delta: EmotiSenseLiveSettings) -> dict[str, Any]:
+        """Apply a settings update, from the next session.
+
+        Args:
+            delta: The fields to change.
+
+        Returns:
+            Each changed field's value before the update.
+        """
+        try:
+            delta.check()
+        except ValueError as error:
+            await self.push_error(f"{self}: {error}; keeping the current settings", error)
+            return {}
+        changed = await super()._update_settings(delta)
+        if "detection_sensitivity" in changed:
+            await self._end_session("detection_sensitivity changed")
+        self._warn_unhandled_updated_settings(changed.keys() - {"detection_sensitivity"})
+        return changed
+
+    async def _end_session(self, why: str) -> None:
+        """End the open session, if any; the next video frame opens a new one."""
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            logger.info(f"{self}: ending the live session: {why}")
+            await connection.close()
 
     async def _send_loop(self) -> None:
         """Send the newest frame each send interval, opening a session when there is none."""
@@ -183,6 +242,7 @@ class EmotiSenseLiveService(AIService):
         delay = self._retry_at - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
+        await self.start_processing_metrics()
         try:
             await self._connect()
         except SessionRefused as error:
@@ -192,6 +252,7 @@ class EmotiSenseLiveService(AIService):
         except SessionUnavailable as error:
             await self._failed(str(error), error, error.retry_after)
             return True
+        await self.stop_processing_metrics()
         await self._report(True)
         return True
 
@@ -199,10 +260,14 @@ class EmotiSenseLiveService(AIService):
         jpeg = await self._encode(frame, connection)
         if jpeg is None:
             return
+        sent_at = time.time()
         try:
             await connection.send(jpeg)
         except ConnectionClosed:
             return  # the receive loop reports the close
+        if self._ttfb_unsent is connection:
+            self._ttfb_unsent, self._ttfb_open = None, connection
+            await self.start_ttfb_metrics(start_time=sent_at)
         await asyncio.sleep(connection.limits.send_interval)
 
     async def _failed(
@@ -236,11 +301,15 @@ class EmotiSenseLiveService(AIService):
 
     async def _connect(self) -> None:
         grant = await reserve_session(
-            self._base_url, self._api_key, self._tracking_mode, self._detection_sensitivity
+            self._base_url,
+            self._api_key,
+            self._tracking_mode,
+            self._settings.detection_sensitivity,
         )
         connection = await LiveConnection.open(grant)
         logger.info(f"{self}: live session started, analysis {connection.analysis_id}")
         self._connection = connection
+        self._ttfb_unsent = connection
         self._receive_task = self.create_task(
             self._receive_loop(connection), name="emotisense_receive"
         )
@@ -271,6 +340,13 @@ class EmotiSenseLiveService(AIService):
         except Exception as error:
             await self._end_after_error(connection, "reading results", error)
             return
+        finally:
+            # A session that ended before its first result has no TTFB to report.
+            if self._ttfb_unsent is connection:
+                self._ttfb_unsent = None
+            if self._ttfb_open is connection:
+                self._ttfb_open = None
+                await self.cancel_ttfb_metrics()
         if self._connection is connection:
             self._connection = None
         code = connection.close_code
@@ -293,6 +369,9 @@ class EmotiSenseLiveService(AIService):
                 return
             # Results are coming: the session works, so the next failure backs off from the start.
             self._failures, self._retry = 0, FIRST_RETRY_S
+            if self._ttfb_open is connection:
+                self._ttfb_open = None
+                await self.stop_ttfb_metrics()
             await self.push_frame(
                 EmotiSenseResultFrame(
                     analysis_id=connection.analysis_id, seq=seq, timestamp=timestamp, faces=faces

@@ -242,12 +242,55 @@ exhausted processing allowance, leave the service unavailable.
 
 ### `EmotiSenseLiveService`
 
-| Parameter               | Type  | Default                       | Description                                                                 |
-| ----------------------- | ----- | ----------------------------- | --------------------------------------------------------------------------- |
-| `api_key`               | `str` | `$EMOTISENSE_API_KEY`         | EmotiSense API key                                                          |
-| `base_url`              | `str` | `"https://api.emotisense.ai"` | API base URL                                                                |
-| `tracking_mode`         | `str` | `"single_face"`               | Face tracking mode; only `single_face` is supported                           |
-| `detection_sensitivity` | `str` | `"medium"`                    | Sensitivity of facial movement detection: `very_low`, `low`, `medium`, `high`, `very_high` |
+| Parameter       | Type                     | Default                       | Description                                         |
+| --------------- | ------------------------ | ----------------------------- | --------------------------------------------------- |
+| `api_key`       | `str`                    | `$EMOTISENSE_API_KEY`         | EmotiSense API key                                  |
+| `base_url`      | `str`                    | `"https://api.emotisense.ai"` | API base URL                                        |
+| `tracking_mode` | `str`                    | `"single_face"`               | Face tracking mode; only `single_face` is supported |
+| `settings`      | `EmotiSenseLiveSettings` | See below                     | Runtime settings to change from their defaults      |
+
+#### Settings
+
+Runtime settings are passed as `EmotiSenseLiveService.Settings(...)`. Only the fields you set change:
+
+| Setting                 | Default    | Description                                                                                 |
+| ----------------------- | ---------- | ------------------------------------------------------------------------------------------- |
+| `detection_sensitivity` | `"medium"` | Sensitivity of facial movement detection: `very_low`, `low`, `medium`, `high`, `very_high` |
+
+```python
+from pipecat_emotisense import EmotiSenseLiveService
+
+faces = EmotiSenseLiveService(
+    settings=EmotiSenseLiveService.Settings(detection_sensitivity="high"),
+)
+```
+
+To change a setting while the pipeline runs, push an `EmotiSenseUpdateSettingsFrame` with only the
+fields to change:
+
+```python
+from pipecat_emotisense import EmotiSenseLiveService, EmotiSenseUpdateSettingsFrame
+
+await worker.queue_frames(
+    [
+        EmotiSenseUpdateSettingsFrame(
+            delta=EmotiSenseLiveService.Settings(detection_sensitivity="low"),
+        )
+    ]
+)
+```
+
+A change ends the current session, and the next video frame starts a new session, which is a separate
+analysis with a new `analysis_id`. An unknown value raises `ValueError` at construction; at runtime,
+it pushes an error and the current settings are kept.
+
+#### Metrics
+
+With `PipelineParams(enable_metrics=True)`, the service reports two metrics for each session, not
+for each video frame:
+
+- **Processing time:** session setup, from reserving the session until it is ready to receive video.
+- **TTFB:** from sending the session's first video frame until its first analysis result arrives.
 
 ### `EmotiSenseFaceExtension`
 

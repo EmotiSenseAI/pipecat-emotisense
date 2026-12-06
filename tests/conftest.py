@@ -1,7 +1,13 @@
-"""Shared fixtures: a face result as the live service sends it."""
+"""Shared fixtures: a face result as the live service sends it, and a scripted live service."""
 
 import json
 from pathlib import Path
+
+import pytest
+from websockets.asyncio.server import serve
+
+from pipecat_emotisense import service as service_module
+from pipecat_emotisense.api import LiveSessionGrant
 
 INTERPRETATION_LABELS = (
     "joy",
@@ -91,3 +97,61 @@ def face(
 def recorded(name):
     """Results recorded from the live API: [{"timestamp", "faces"}], faces trimmed to what the package reads."""
     return json.loads((Path(__file__).parent / "data" / name).read_text())
+
+
+READY = {
+    "type": "ready",
+    "analysis_id": "an_1",
+    "limits": {
+        "fps": 5,
+        "burst": 10,
+        "max_frame_bytes": 500 * 1024,
+        "max_width": 1280,
+        "max_height": 720,
+    },
+}
+
+
+def result_message(seq):
+    return json.dumps({"type": "frame", "seq": seq, "timestamp": 0.2, "faces": {"face_1": face()}})
+
+
+class ScriptedLiveService:
+    """Runs each new session through the next script; the last one repeats."""
+
+    def __init__(self):
+        self.scripts = []
+        self.sessions = 0
+        self.reserved = []  # each reservation's (base_url, api_key, tracking_mode, sensitivity)
+
+    async def handle(self, websocket):
+        self.sessions += 1
+        script = self.scripts[min(self.sessions, len(self.scripts)) - 1]
+        await websocket.send(json.dumps(READY))
+        await script(websocket)
+
+
+async def answer_each(websocket):
+    """A result for each frame, until the client stops."""
+    seq = 0
+    async for data in websocket:
+        if isinstance(data, str):
+            return
+        seq += 1
+        await websocket.send(result_message(seq))
+
+
+@pytest.fixture
+async def scripted(monkeypatch):
+    fake = ScriptedLiveService()
+    async with serve(fake.handle, "127.0.0.1", 0, subprotocols=["fer-live.v1"]) as server:
+        port = server.sockets[0].getsockname()[1]
+
+        async def reserve(*args):
+            fake.reserved.append(args)
+            return LiveSessionGrant(url=f"ws://127.0.0.1:{port}/v1/live", token="tok")
+
+        monkeypatch.setattr(service_module, "reserve_session", reserve)
+        # Retry quickly, so a test sees the session after a failure.
+        monkeypatch.setattr(service_module, "FIRST_RETRY_S", 0.1)
+        yield fake
