@@ -30,7 +30,9 @@ class EmotiSenseResultFrame(SystemFrame):
     faces: dict[str, Any]
 
     def __str__(self):
-        return f"{self.name}(seq: {self.seq}, timestamp: {self.timestamp}, faces: {len(self.faces)})"
+        return (
+            f"{self.name}(seq: {self.seq}, timestamp: {self.timestamp}, faces: {len(self.faces)})"
+        )
 
 
 @dataclass

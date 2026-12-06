@@ -97,16 +97,18 @@ llm = OpenAILLMService(
     ),
 )
 
-pipeline = Pipeline([
-    transport.input(),
-    stt,
-    faces,
-    user_aggregator,
-    llm,
-    tts,
-    transport.output(),
-    assistant_aggregator,
-])
+pipeline = Pipeline(
+    [
+        transport.input(),
+        stt,
+        faces,
+        user_aggregator,
+        llm,
+        tts,
+        transport.output(),
+        assistant_aggregator,
+    ]
+)
 ```
 
 `EmotiSenseLiveService` handles video streaming and receives the analysis results.

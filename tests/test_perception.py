@@ -56,21 +56,38 @@ def test_most_of_the_time_needs_two_seconds():
 
 
 def test_strength_says_slightly_and_nothing_else():
-    assert _told((2, face({}, {"eyebrows": ("furrowing_eyebrows", "strong")})), (3, CALM)) == "They furrowed their eyebrows."
+    assert (
+        _told((2, face({}, {"eyebrows": ("furrowing_eyebrows", "strong")})), (3, CALM))
+        == "They furrowed their eyebrows."
+    )
     assert _told((2, face({}, {"eyebrows": ("furrowing_eyebrows", "slight")})), (3, CALM)) == (
         "They slightly furrowed their eyebrows."
     )
     # The peak decides: slight, then clear, is clear.
-    assert _told((1, face({}, {"eyebrows": ("furrowing_eyebrows", "slight")})), (1, face({}, FURROW)), (3, CALM)) == (
-        "They furrowed their eyebrows."
-    )
+    assert _told(
+        (1, face({}, {"eyebrows": ("furrowing_eyebrows", "slight")})),
+        (1, face({}, FURROW)),
+        (3, CALM),
+    ) == ("They furrowed their eyebrows.")
 
 
 def test_a_qualifier_names_the_movement_when_it_covers_most_of_it():
-    assert _told((3, face({}, {"mouth": ("smiling", "restrained")})), (1, face({}, {"mouth": ("smiling", "clear")})),
-                 (6, CALM)) == "They gave a restrained smile."
-    assert _told((2, face({}, {"mouth": ("smiling", "restrained")})), (2, face({}, {"mouth": ("smiling", "clear")})),
-                 (6, CALM)) == "They smiled."
+    assert (
+        _told(
+            (3, face({}, {"mouth": ("smiling", "restrained")})),
+            (1, face({}, {"mouth": ("smiling", "clear")})),
+            (6, CALM),
+        )
+        == "They gave a restrained smile."
+    )
+    assert (
+        _told(
+            (2, face({}, {"mouth": ("smiling", "restrained")})),
+            (2, face({}, {"mouth": ("smiling", "clear")})),
+            (6, CALM),
+        )
+        == "They smiled."
+    )
     assert _told((2, face({}, {"eyebrows": ("raising_eyebrows", "inner")})), (3, CALM)) == (
         "They raised the inner ends of their eyebrows."
     )
@@ -78,11 +95,17 @@ def test_a_qualifier_names_the_movement_when_it_covers_most_of_it():
 
 def test_names_this_version_doesnt_know_are_still_told():
     tilt = {"eyebrows": ("head_tilting", "clear")}
-    assert _told((3, face({"boredom": 0.5, "confusion": 0.6}, {**tilt, "mouth": ("smiling", "clear")})), (2, CALM)) == (
+    assert _told(
+        (3, face({"boredom": 0.5, "confusion": 0.6}, {**tilt, "mouth": ("smiling", "clear")})),
+        (2, CALM),
+    ) == (
         "They showed head tilting and smiled most of the time. They looked confused (0.60) and showed signs of "
         "boredom (0.50) most of the time."
     )
-    assert _told((2, face({}, {"eyebrows": ("head_tilting", "slight")})), (3, CALM)) == "They showed slight head tilting."
+    assert (
+        _told((2, face({}, {"eyebrows": ("head_tilting", "slight")})), (3, CALM))
+        == "They showed slight head tilting."
+    )
     # Only numbers are scores.
     assert _told((3, face({"friendliness": 0.5, "notes": "x", "flag": True}))) == (
         "They looked friendly (0.50) most of the time."
@@ -92,8 +115,14 @@ def test_names_this_version_doesnt_know_are_still_told():
 def test_an_interpretation_needs_two_results_in_a_row_at_the_floor():
     flicker = [(STEP, face({"confusion": 0.9})), (STEP, CALM)] * 5
     assert _told(*flicker) == "No notable facial expressions on their face this turn."
-    assert _told((0.4, face({"confusion": 0.36})), (4.6, CALM)) == "They looked confused (0.36) for a brief moment."
-    assert _told((2, face({"confusion": 0.34})), (3, CALM)) == "No notable facial expressions on their face this turn."
+    assert (
+        _told((0.4, face({"confusion": 0.36})), (4.6, CALM))
+        == "They looked confused (0.36) for a brief moment."
+    )
+    assert (
+        _told((2, face({"confusion": 0.34})), (3, CALM))
+        == "No notable facial expressions on their face this turn."
+    )
 
 
 def test_at_most_five_of_each_by_time_shown():
@@ -121,7 +150,9 @@ def test_not_seeing_their_expressions():
     assert _told((4, covered), (6, CALM)) == (
         "Their face was covered for 40% of it. Otherwise, there were no notable facial expressions on their face."
     )
-    assert _told((2, covered), (6, CALM)) == "No notable facial expressions on their face this turn."  # under 30%
+    assert (
+        _told((2, covered), (6, CALM)) == "No notable facial expressions on their face this turn."
+    )  # under 30%
     assert _told((2.4, covered), (1.6, turned), (6, CALM)) == (
         "You couldn't make out their expressions for 40% of it (face covered for 24%, not facing the camera for "
         "16%). Otherwise, there were no notable facial expressions on their face."
@@ -140,14 +171,27 @@ def test_small_reasons_are_left_out_but_still_count():
     turned = face(available=False, reason="non_frontal_pose")
     calibrating = face(available=False)
     # 26% + 6%: told, as the 26%.
-    assert _told((2.6, covered), (0.6, turned), (6.8, CALM)).startswith("Their face was covered for 26% of it.")
+    assert _told((2.6, covered), (0.6, turned), (6.8, CALM)).startswith(
+        "Their face was covered for 26% of it."
+    )
     # All under 10%, 32% together.
-    spans = [(0.8, covered), (0.8, turned), (0.8, calibrating), (0.8, face(available=False, reason="other")), (6.8, CALM)]
-    assert _told(*spans).startswith("You couldn't make out their expressions for 32% of it, for various reasons.")
+    spans = [
+        (0.8, covered),
+        (0.8, turned),
+        (0.8, calibrating),
+        (0.8, face(available=False, reason="other")),
+        (6.8, CALM),
+    ]
+    assert _told(*spans).startswith(
+        "You couldn't make out their expressions for 32% of it, for various reasons."
+    )
 
 
 def test_occlusion_keeps_the_movements():
-    told = _told((4, face({"confusion": 0.6}, FURROW, interpretation_reason="excessive_occlusion")), (6, CALM))
+    told = _told(
+        (4, face({"confusion": 0.6}, FURROW, interpretation_reason="excessive_occlusion")),
+        (6, CALM),
+    )
     assert told == "They furrowed their eyebrows. Their face was covered for 40% of it."
 
 
@@ -159,7 +203,10 @@ def test_looking_away():
 
 def test_a_turn_with_nothing_or_no_video():
     parts = [Part(BOT, 0, 5), Part(PAUSE, 5, 7), Part(USER, 7, 10)]
-    assert describe_turn(_results((10, CALM)), parts) == "No notable facial expressions on their face this turn."
+    assert (
+        describe_turn(_results((10, CALM)), parts)
+        == "No notable facial expressions on their face this turn."
+    )
     assert describe_turn([], parts) == "There was no camera video this turn."
 
 
@@ -167,7 +214,9 @@ def test_a_short_part_with_nothing_is_left_out():
     results = _results((5, face({}, FURROW)), (0.6, CALM), (3, face({}, FURROW)))
     told = describe_turn(results, [Part(BOT, 0, 5), Part(PAUSE, 5, 5.6), Part(USER, 5.6, 8.6)])
     assert "pause" not in told
-    assert told.startswith("While you spoke (5 s): They furrowed their eyebrows most of the time.\nWhile the user spoke")
+    assert told.startswith(
+        "While you spoke (5 s): They furrowed their eyebrows most of the time.\nWhile the user spoke"
+    )
 
 
 def _timeline(events, until):
@@ -190,7 +239,9 @@ def test_parts_of_a_turn():
     timeline.describe(10.4)
     # The next turn: the bot interrupted, the same instant it stops.
     for at, what in [(11, "bot on"), (13, "user on"), (13, "bot off"), (14, "user off")]:
-        (timeline.bot_speaking if what.startswith("bot") else timeline.user_speaking)(what.endswith("on"), at)
+        (timeline.bot_speaking if what.startswith("bot") else timeline.user_speaking)(
+            what.endswith("on"), at
+        )
     assert timeline.parts(14.2) == [Part(BOT, 10.4, 13, interrupted=True), Part(USER, 13, 14.2)]
 
 

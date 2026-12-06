@@ -22,7 +22,12 @@ from pipecat.services.ai_service import AIService
 from pipecat.services.settings import ServiceSettings
 from websockets.exceptions import ConnectionClosed
 
-from pipecat_emotisense.api import DEFAULT_BASE_URL, SessionRefused, SessionUnavailable, reserve_session
+from pipecat_emotisense.api import (
+    DEFAULT_BASE_URL,
+    SessionRefused,
+    SessionUnavailable,
+    reserve_session,
+)
 from pipecat_emotisense.connection import PERMANENT_CLOSE_CODES, LiveConnection
 from pipecat_emotisense.encoding import encode_jpeg
 from pipecat_emotisense.frames import EmotiSenseResultFrame, EmotiSenseStatusFrame
@@ -205,7 +210,9 @@ class EmotiSenseLiveService(AIService):
         except ValueError as error:
             if not self._warned_unreadable:
                 self._warned_unreadable = True
-                logger.warning(f"{self}: skipping video frames it can't read ({frame.format}): {error}")
+                logger.warning(
+                    f"{self}: skipping video frames it can't read ({frame.format}): {error}"
+                )
             return None
         if jpeg is None:
             logger.warning(f"{self}: skipping a frame too large to send even compressed")
@@ -245,14 +252,20 @@ class EmotiSenseLiveService(AIService):
         elif kind == "throttled":
             logger.warning(f"{self}: the live service dropped a frame for exceeding its rate")
         elif kind == "error":
-            logger.warning(f"{self}: live service error {message.get('code')}: {message.get('detail')}")
+            logger.warning(
+                f"{self}: live service error {message.get('code')}: {message.get('detail')}"
+            )
 
-    async def _report(self, working: bool, detail: str | None = None, permanent: bool = False) -> None:
+    async def _report(
+        self, working: bool, detail: str | None = None, permanent: bool = False
+    ) -> None:
         """Tell the processors downstream whether it is working, when that changes."""
         if working == self._working and not permanent:
             return
         self._working = working
-        await self.push_frame(EmotiSenseStatusFrame(working=working, detail=detail, permanent=permanent))
+        await self.push_frame(
+            EmotiSenseStatusFrame(working=working, detail=detail, permanent=permanent)
+        )
 
     async def _teardown(self) -> None:
         if self._send_task:

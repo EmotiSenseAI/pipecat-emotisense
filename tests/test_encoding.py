@@ -41,7 +41,10 @@ def test_encoded_frames_pass_the_service_check(size):
 
 
 def test_rgba_is_converted():
-    assert _decoded(encode_jpeg(_pixels(320, 240, "RGBA"), (320, 240), "RGBA", LIMITS)) == (320, 240)
+    assert _decoded(encode_jpeg(_pixels(320, 240, "RGBA"), (320, 240), "RGBA", LIMITS)) == (
+        320,
+        240,
+    )
 
 
 def test_byte_cap_lowers_quality_then_gives_up():

@@ -37,12 +37,28 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
-# Linting only, for real errors (syntax, undefined or unused names); the code isn't formatted with ruff.
 [tool.ruff]
-include = ["src/**/*.py", "tests/**/*.py", "examples/**/*.py"]
+line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = [
+    "ASYNC",
+    "B",
+    "D",
+    "F",
+    "I",
+    "RUF006",
+    "UP",
+]
+ignore = ["D105"]
+
+[tool.ruff.lint.per-file-ignores]
+"examples/**/*.py" = ["D", "ASYNC230", "RUF006"]
+"tests/**/*.py" = ["D", "ASYNC230", "RUF006"]
+"**/__init__.py" = ["D104"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

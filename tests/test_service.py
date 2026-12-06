@@ -42,10 +42,23 @@ class FakeLiveService:
 
     async def handle(self, websocket):
         assert websocket.request.headers["Authorization"] == "Bearer tok"
-        await websocket.send(json.dumps({"type": "ready", "analysis_id": "an_1", "limits": {
-            "fps": self.fps, "burst": BURST, "max_frame_bytes": MAX_FRAME_BYTES,
-            "max_width": MAX_WIDTH, "max_height": MAX_HEIGHT,
-            "max_session_seconds": 7200, "idle_timeout_seconds": 30}}))
+        await websocket.send(
+            json.dumps(
+                {
+                    "type": "ready",
+                    "analysis_id": "an_1",
+                    "limits": {
+                        "fps": self.fps,
+                        "burst": BURST,
+                        "max_frame_bytes": MAX_FRAME_BYTES,
+                        "max_width": MAX_WIDTH,
+                        "max_height": MAX_HEIGHT,
+                        "max_session_seconds": 7200,
+                        "idle_timeout_seconds": 30,
+                    },
+                }
+            )
+        )
         tokens, at = BURST, time.monotonic()
         violations = collections.deque()
         async for data in websocket:
@@ -75,8 +88,16 @@ class FakeLiveService:
                     return
                 continue
             self.accepted += 1
-            await websocket.send(json.dumps(
-                {"type": "frame", "seq": self.accepted, "timestamp": 0.2, "faces": {"face_1": face()}}))
+            await websocket.send(
+                json.dumps(
+                    {
+                        "type": "frame",
+                        "seq": self.accepted,
+                        "timestamp": 0.2,
+                        "faces": {"face_1": face()},
+                    }
+                )
+            )
 
     def _check(self, data):
         if len(data) > MAX_FRAME_BYTES:
@@ -164,7 +185,9 @@ async def test_refused_reservation_is_a_permanent_error(monkeypatch):
         raise SessionRefused("reserving a live session failed with HTTP 401: bad key")
 
     monkeypatch.setattr(service_module, "reserve_session", reserve)
-    down, up = await run_test(EmotiSenseLiveService(api_key="key"), frames_to_send=[_camera(), SleepFrame(sleep=0.2)])
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"), frames_to_send=[_camera(), SleepFrame(sleep=0.2)]
+    )
     errors = [f for f in up if isinstance(f, ErrorFrame)]
     assert len(errors) == 1 and "401" in errors[0].error
     # Downstream, for the extension: it stopped working, for good.
@@ -203,7 +226,7 @@ async def test_unavailable_then_working_again_is_told_downstream(live, monkeypat
 @pytest.mark.parametrize("live", [5], indirect=True)
 async def test_no_status_while_it_works(live):
     down, _ = await run_test(
-        EmotiSenseLiveService(api_key="key"), frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)]
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)],
     )
     assert not [f for f in down if isinstance(f, EmotiSenseStatusFrame)]
-

@@ -4,15 +4,35 @@ import json
 from pathlib import Path
 
 INTERPRETATION_LABELS = (
-    "joy", "surprise", "concentration", "friendliness", "nervousness", "concern", "skepticism",
-    "embarrassment", "frustration", "confusion", "dissatisfaction", "disgust", "anger", "sadness",
-    "discomfort", "fear",
+    "joy",
+    "surprise",
+    "concentration",
+    "friendliness",
+    "nervousness",
+    "concern",
+    "skepticism",
+    "embarrassment",
+    "frustration",
+    "confusion",
+    "dissatisfaction",
+    "disgust",
+    "anger",
+    "sadness",
+    "discomfort",
+    "fear",
 )
 REGIONS = ("eyebrows", "eyes", "nose", "mouth")
 
 
-def face(interpretations=None, movements=None, available=True, reason=None, characteristics=None,
-         looking_away=None, interpretation_reason=None):
+def face(
+    interpretations=None,
+    movements=None,
+    available=True,
+    reason=None,
+    characteristics=None,
+    looking_away=None,
+    interpretation_reason=None,
+):
     """One face's frame object, with only what the package reads.
 
     Args:
@@ -29,14 +49,20 @@ def face(interpretations=None, movements=None, available=True, reason=None, char
     scores.update({"friendliness": 0.5, "joy": 0.3} if interpretations is None else interpretations)
     shown = movements or {}
     facial_movement = {
-        region: {"visibility": "visible", "movement": shown.get(region, ("none", None))[0],
-                 "strength": shown.get(region, ("none", None))[1]}
+        region: {
+            "visibility": "visible",
+            "movement": shown.get(region, ("none", None))[0],
+            "strength": shown.get(region, ("none", None))[1],
+        }
         for region in REGIONS
     }
     interpretation_status = status
     if available and interpretation_reason:
         interpretation_status = {"available": False, "reason": interpretation_reason}
-    characteristics_status = {"available": available and characteristics is not None, "reason": None}
+    characteristics_status = {
+        "available": available and characteristics is not None,
+        "reason": None,
+    }
     result = {
         "timestamp": 0.2,
         "expression_analysis": {
@@ -55,8 +81,10 @@ def face(interpretations=None, movements=None, available=True, reason=None, char
         },
     }
     if looking_away is not None:
-        result["gaze"] = {"status": {"available": True, "reason": None},
-                          "results": {"looking_away": looking_away}}
+        result["gaze"] = {
+            "status": {"available": True, "reason": None},
+            "results": {"looking_away": looking_away},
+        }
     return result
 
 

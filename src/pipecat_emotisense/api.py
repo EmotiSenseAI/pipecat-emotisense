@@ -76,7 +76,10 @@ async def reserve_session(
             async with http.post(
                 f"{base_url.rstrip('/')}/api/live/sessions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={"tracking_mode": tracking_mode, "detection_sensitivity": detection_sensitivity},
+                json={
+                    "tracking_mode": tracking_mode,
+                    "detection_sensitivity": detection_sensitivity,
+                },
             ) as response:
                 try:
                     body = await response.json(content_type=None)

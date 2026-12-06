@@ -212,14 +212,18 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         super().__init__(**kwargs)
         if isinstance(guidance, str):
             raise TypeError("guidance is a list of lines, not a string")
-        self._parts = dict(reading=reading, responding=responding, disclosure=disclosure, deployment=deployment)
+        self._parts = dict(
+            reading=reading, responding=responding, disclosure=disclosure, deployment=deployment
+        )
         self._rcs = rcs
         self._guidance = tuple(guidance)
         self._timeline = FaceTimeline(max_age_s)
         self._expressive = False
         self._perception = False
         self._results_seen = False
-        self._not_working: str | None = None  # why EmotiSenseLiveService isn't working, while it isn't
+        self._not_working: str | None = (
+            None  # why EmotiSenseLiveService isn't working, while it isn't
+        )
         self._stopped = False  # whether it stopped for good
         self._warned_no_results = False
         self._warned_speculation = False
@@ -261,7 +265,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
                 # The bot speaks with no run on the whole turn: a speculation was confirmed, and its turn
                 # ended when the user stopped. The next turn starts there, though this one went untold.
                 self._speculating = False
-                self._timeline.describe(self._user_stopped_at if self._user_stopped_at is not None else now)
+                self._timeline.describe(
+                    self._user_stopped_at if self._user_stopped_at is not None else now
+                )
             self._timeline.bot_speaking(started, now)
         elif isinstance(frame, (UserStartedSpeakingFrame, UserStoppedSpeakingFrame)):
             started = isinstance(frame, UserStartedSpeakingFrame)
@@ -276,7 +282,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
                 self._speculating = True
                 if not self._warned_speculation:
                     self._warned_speculation = True
-                    logger.warning(f"{self}: speculative inference isn't supported; those runs get no face")
+                    logger.warning(
+                        f"{self}: speculative inference isn't supported; those runs get no face"
+                    )
                 return
             self._speculating = False  # withdrawn, or replaced by this run
             self._rewrite(frame, now)
@@ -285,8 +293,11 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         messages = frame.context.messages
         # The turn's user message: the last one, though something may have been added after it.
         index = next(
-            (i for i in range(len(messages) - 1, -1, -1)
-             if isinstance(messages[i], dict) and messages[i].get("role") == "user"),
+            (
+                i
+                for i in range(len(messages) - 1, -1, -1)
+                if isinstance(messages[i], dict) and messages[i].get("role") == "user"
+            ),
             None,
         )
         if index is None:
@@ -297,7 +308,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         if not self._results_seen and not self._warned_no_results:
             self._warned_no_results = True
             if self._not_working:
-                logger.warning(f"{self}: no EmotiSense results so far: face reading isn't working: {self._not_working}")
+                logger.warning(
+                    f"{self}: no EmotiSense results so far: face reading isn't working: {self._not_working}"
+                )
             else:
                 logger.warning(
                     f"{self}: no EmotiSense results so far: is EmotiSenseLiveService in the pipeline before the "

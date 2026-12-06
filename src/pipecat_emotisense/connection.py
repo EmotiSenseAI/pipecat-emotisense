@@ -73,7 +73,9 @@ class LiveConnection:
             message = json.loads(await asyncio.wait_for(websocket.recv(), OPEN_TIMEOUT_S))
         except (ConnectionClosed, TimeoutError, ValueError) as error:
             await websocket.close()
-            raise SessionUnavailable(f"the live service didn't start the session: {error!r}") from error
+            raise SessionUnavailable(
+                f"the live service didn't start the session: {error!r}"
+            ) from error
         if message.get("type") != "ready":
             await websocket.close()
             code, detail = message.get("code"), message.get("detail")

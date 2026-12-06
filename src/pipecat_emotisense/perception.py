@@ -97,7 +97,10 @@ _NO_VIDEO = "no_video"
 _REASONS = {
     _NO_VIDEO: ("There was no camera video {}", "no camera video"),
     "no_face_detected": ("Their face was out of view {}", "out of view"),
-    "calibrating": ("Their expressions weren't visible yet {}, as the camera had just started", "camera just started"),
+    "calibrating": (
+        "Their expressions weren't visible yet {}, as the camera had just started",
+        "camera just started",
+    ),
     "excessive_occlusion": ("Their face was covered {}", "face covered"),
     "non_frontal_pose": ("They weren't facing the camera {}", "not facing the camera"),
     "other": ("You couldn't make out their expressions {}", "not seen clearly"),
@@ -170,7 +173,9 @@ def _describe_part(results: list[tuple[float, dict]], start: float, end: float) 
     length = end - start
     slots, no_video = _slots(results, start, end)
     unseen: dict[str, float] = {_NO_VIDEO: no_video} if no_video > 0 else {}
-    readable: list[tuple[float, dict]] = []  # (seconds, face) of the results whose expressions could be read
+    readable: list[
+        tuple[float, dict]
+    ] = []  # (seconds, face) of the results whose expressions could be read
     moves: dict[str, dict] = {}
     away = 0.0
     for seconds, faces in slots:
@@ -186,12 +191,16 @@ def _describe_part(results: list[tuple[float, dict]], start: float, end: float) 
             move["seconds"] += seconds
             if strength in _QUALIFIERS:
                 move["qualifiers"][strength] = move["qualifiers"].get(strength, 0.0) + seconds
-            elif strength in _GRADES and (move["grade"] is None or _GRADES[strength] > _GRADES[move["grade"]]):
+            elif strength in _GRADES and (
+                move["grade"] is None or _GRADES[strength] > _GRADES[move["grade"]]
+            ):
                 move["grade"] = strength
 
     sentences = []
-    if movements := [(_movement_phrase(name, move), _mark(move["seconds"], length))
-                     for name, move in sorted(moves.items(), key=lambda item: -item[1]["seconds"])[:MAX_ITEMS]]:
+    if movements := [
+        (_movement_phrase(name, move), _mark(move["seconds"], length))
+        for name, move in sorted(moves.items(), key=lambda item: -item[1]["seconds"])[:MAX_ITEMS]
+    ]:
         sentences.append(_clauses(movements) + ".")
     if interpretations := _interpretations(readable, length):
         sentences.append(_clauses(interpretations, "looked ") + ".")
@@ -205,16 +214,25 @@ def _describe_part(results: list[tuple[float, dict]], start: float, end: float) 
     if told_unseen:
         sentences.append(_unseen_sentence(unseen, unseen_s, length, throughout))
     if not has_expressions and not throughout:
-        sentences.append("Otherwise, there were no notable facial expressions on their face." if told_unseen else _NOTHING)
+        sentences.append(
+            "Otherwise, there were no notable facial expressions on their face."
+            if told_unseen
+            else _NOTHING
+        )
     if length > 0 and away >= UNSEEN_SHARE * length:
         sentences.append(f"They looked away for {_percent(away, length)} of it.")
     return _Told(sentences, has_expressions, throughout and set(unseen) == {_NO_VIDEO})
 
 
-def _slots(results: list[tuple[float, dict]], start: float, end: float) -> tuple[list[tuple[float, dict]], float]:
-    """The results in [start, end), each with the time it stands for up to the end, and the time in
-    [start, end) no result stands for. A result belongs to the part it arrived in: the sliver of the
-    previous part's last result reaching into this one counts as video, not as what this one showed."""
+def _slots(
+    results: list[tuple[float, dict]], start: float, end: float
+) -> tuple[list[tuple[float, dict]], float]:
+    """The results in [start, end), with the time each covers, and the time in [start, end) none covers.
+
+    Each result stands for the time up to the end. A result belongs to the part it arrived in: the
+    sliver of the previous part's last result reaching into this one counts as video, not as what this
+    one showed.
+    """
     slots, covered = [], 0.0
     for index, (at, faces) in enumerate(results):
         until = at + SLOT_MAX_S
@@ -264,7 +282,9 @@ def _looking_away(face: dict | None) -> bool:
 
 
 def _movement_phrase(name: str, move: dict) -> str:
-    qualifier, seconds = max(move["qualifiers"].items(), key=lambda item: item[1], default=(None, 0.0))
+    qualifier, seconds = max(
+        move["qualifiers"].items(), key=lambda item: item[1], default=(None, 0.0)
+    )
     if qualifier and seconds >= QUALIFIER_SHARE * move["seconds"] and (name, qualifier) in _VERBS:
         return _VERBS[(name, qualifier)]
     slight = move["grade"] == "slight"  # strong isn't told apart from clear
@@ -303,14 +323,22 @@ def _in_runs(flags: list[bool]) -> list[bool]:
 def _interpretations(readable: list[tuple[float, dict]], length: float) -> list[tuple[str, str]]:
     scores = [_available(_results(face).get("facial_interpretation")) for _, face in readable]
     # The labels this version knows, then any others the results scored, so that a new one is still told.
-    unknown = sorted({label for score in scores for label, value in score.items()
-                      if label not in _ADJECTIVES and _is_score(value)})
+    unknown = sorted(
+        {
+            label
+            for score in scores
+            for label, value in score.items()
+            if label not in _ADJECTIVES and _is_score(value)
+        }
+    )
     found = []
     for label in [*_ADJECTIVES, *unknown]:
         kept = _in_runs([_score(score, label) >= INTERPRETATION_MIN for score in scores])
-        seconds = sum(each for (each, _), keep in zip(readable, kept) if keep)
+        seconds = sum(each for (each, _), keep in zip(readable, kept, strict=True) if keep)
         if seconds:
-            peak = max(_score(score, label) for score, keep in zip(scores, kept) if keep)
+            peak = max(
+                _score(score, label) for score, keep in zip(scores, kept, strict=True) if keep
+            )
             if label in _ADJECTIVES:
                 phrase = f"looked {_ADJECTIVES[label]}"
             else:
@@ -318,7 +346,10 @@ def _interpretations(readable: list[tuple[float, dict]], length: float) -> list[
                 phrase = f"showed signs of {_words(label)}"
             found.append((round(seconds, 1), peak, phrase))
     found.sort(key=lambda item: (-item[0], -item[1]))
-    return [(f"{phrase} ({peak:.2f})", _mark(seconds, length)) for seconds, peak, phrase in found[:MAX_ITEMS]]
+    return [
+        (f"{phrase} ({peak:.2f})", _mark(seconds, length))
+        for seconds, peak, phrase in found[:MAX_ITEMS]
+    ]
 
 
 def _is_score(value) -> bool:
@@ -337,7 +368,9 @@ def _held_peak(values: list[float]) -> float:
 
 
 def _direction(readable: list[tuple[float, dict]]) -> str | None:
-    values = [_available(_results(face).get("facial_expression_characteristics")) for _, face in readable]
+    values = [
+        _available(_results(face).get("facial_expression_characteristics")) for _, face in readable
+    ]
     negativity = _held_peak([value.get("negativity") or 0.0 for value in values])
     positivity = _held_peak([value.get("positivity") or 0.0 for value in values])
     if negativity >= DIRECTION_ON and positivity <= DIRECTION_OFF:
@@ -360,9 +393,11 @@ def _join(items: list[str]) -> str:
 
 
 def _clauses(phrases: list[tuple[str, str]], shared: str = "") -> str:
-    """One clause per duration mark, "most of the time" first, each led by "they", the mark at its end,
-    the clauses split by semicolons. The phrases of a clause that start with ``shared`` come first, with
-    it said once."""
+    """One clause per duration mark, "most of the time" first, the clauses split by semicolons.
+
+    Each clause is led by "they", with the mark at its end. The phrases of a clause that start with
+    ``shared`` come first, with it said once.
+    """
     groups = []
     for key, suffix in _MARKS.items():
         items = [phrase for phrase, mark in phrases if mark == key]
@@ -370,7 +405,9 @@ def _clauses(phrases: list[tuple[str, str]], shared: str = "") -> str:
             continue
         if shared:
             alike = [item.removeprefix(shared) for item in items if item.startswith(shared)]
-            items = ([shared + _join(alike)] if alike else []) + [item for item in items if not item.startswith(shared)]
+            items = ([shared + _join(alike)] if alike else []) + [
+                item for item in items if not item.startswith(shared)
+            ]
         groups.append(f"they {_join(items)}{suffix}")
     text = "; ".join(groups)
     return text[0].upper() + text[1:]
@@ -380,16 +417,23 @@ def _percent(seconds: float, length: float) -> str:
     return f"{round(100 * seconds / length)}%"
 
 
-def _unseen_sentence(unseen: dict[str, float], unseen_s: float, length: float, throughout: bool) -> str:
+def _unseen_sentence(
+    unseen: dict[str, float], unseen_s: float, length: float, throughout: bool
+) -> str:
     # Whether to tell it is decided on every reason; the small ones are left out of what is told.
-    told = unseen if throughout else {reason: s for reason, s in unseen.items() if s >= MIN_REASON_SHARE * length}
+    told = (
+        unseen
+        if throughout
+        else {reason: s for reason, s in unseen.items() if s >= MIN_REASON_SHARE * length}
+    )
     if not told:
         return f"You couldn't make out their expressions for {_percent(unseen_s, length)} of it, for various reasons."
     span = "throughout" if throughout else f"for {_percent(sum(told.values()), length)} of it"
     if len(told) == 1:
         return _REASONS[next(iter(told))][0].format(span) + "."
     listed = ", ".join(
-        f"{_REASONS[reason][1]} for {_percent(s, length)}" for reason, s in sorted(told.items(), key=lambda item: -item[1])
+        f"{_REASONS[reason][1]} for {_percent(s, length)}"
+        for reason, s in sorted(told.items(), key=lambda item: -item[1])
     )
     return f"You couldn't make out their expressions {span} ({listed})."
 
@@ -443,13 +487,24 @@ class FaceTimeline:
 
     def parts(self, now: float) -> list[Part]:
         """The parts of the turn ending now."""
-        start = max(self._turn_start if self._turn_start is not None else now, now - self._max_age_s)
+        start = max(
+            self._turn_start if self._turn_start is not None else now, now - self._max_age_s
+        )
         # The events are in the order they came, which on a tie (the bot cut off as the user starts) the time can't tell.
-        first = next((i for i, (at, who, on) in enumerate(self._events) if who == USER and on and at >= start), None)
+        first = next(
+            (
+                i
+                for i, (at, who, on) in enumerate(self._events)
+                if who == USER and on and at >= start
+            ),
+            None,
+        )
         if first is not None:
             user_start, before = self._events[first][0], self._events[:first]
         else:  # a turn the user's speaking wasn't seen for: theirs from the last change
-            user_start = max([start] + [at for at, who, on in self._events if who == BOT and not on])
+            user_start = max(
+                [start] + [at for at, who, on in self._events if who == BOT and not on]
+            )
             before = [event for event in self._events if event[0] <= user_start]
         bot_spoke, bot_on, bot_stop = False, self._bot_at(start), None
         for at, who, on in before:
@@ -479,7 +534,9 @@ class FaceTimeline:
         text = describe_turn([r for r in self._results if r[0] <= now], self.parts(now))
         self._turn_start = now
         self._bot_speaking_at_turn_start = self._bot_speaking
-        self._results = [r for r in self._results if r[0] > now - SLOT_MAX_S]  # the last may reach into the next turn
+        self._results = [
+            r for r in self._results if r[0] > now - SLOT_MAX_S
+        ]  # the last may reach into the next turn
         self._events = [(at, who, on) for at, who, on in self._events if at > now]
         return text
 
