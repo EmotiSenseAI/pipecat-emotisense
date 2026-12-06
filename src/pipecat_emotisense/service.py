@@ -8,6 +8,7 @@
 
 import asyncio
 import os
+import time
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -97,7 +98,12 @@ class EmotiSenseLiveService(AIService):
         self._receive_task: asyncio.Task | None = None
         self._connection: LiveConnection | None = None
         self._warned_unreadable = False
+        self._warned_malformed = False
         self._working = True  # as last reported downstream
+        # Failed sessions since results last came, the backoff for the next, and when it may open.
+        self._failures = 0
+        self._retry = FIRST_RETRY_S
+        self._retry_at = 0.0
 
     async def start(self, frame: StartFrame):
         """Start sending video once it arrives.
@@ -156,40 +162,77 @@ class EmotiSenseLiveService(AIService):
 
     async def _send_loop(self) -> None:
         """Send the newest frame each send interval, opening a session when there is none."""
-        failures, retry = 0, FIRST_RETRY_S
         while True:
             await self._frame_arrived.wait()
             self._frame_arrived.clear()
             frame, self._latest = self._latest, None
             connection = self._connection
-            if connection is None:
-                try:
-                    await self._connect()
-                except SessionRefused as error:
-                    await self.push_error(f"{self}: {error}", error, force_treat_as_permanent=True)
-                    await self._report(False, str(error), permanent=True)
-                    return
-                except SessionUnavailable as error:
-                    await self._report(False, str(error))
-                    failures += 1
-                    if failures == FAILURES_TO_REPORT:
-                        await self.push_error(f"{self}: {error}; still retrying", error)
-                    wait = error.retry_after or retry
-                    retry = min(retry * 2, MAX_RETRY_S)
-                    logger.warning(f"{self}: {error}; retrying in {wait:.1f}s")
-                    await asyncio.sleep(wait)
-                    continue
-                failures, retry = 0, FIRST_RETRY_S
-                await self._report(True)
-                continue  # the frame in hand is as old as the connect; send the next one
-            jpeg = await self._encode(frame, connection)
-            if jpeg is None:
-                continue
             try:
-                await connection.send(jpeg)
-            except ConnectionClosed:
-                continue  # the receive loop reports the close
-            await asyncio.sleep(connection.limits.send_interval)
+                if connection is None:
+                    if not await self._open_session():
+                        return  # refused for good
+                    continue  # the frame in hand is as old as the connect; send the next one
+                await self._send(frame, connection)
+            except Exception as error:
+                # A bug or a reply this version doesn't understand: rather than stop reading the
+                # face without a word, end the session, say so, and try a new one after a while.
+                await self._end_after_error(connection, "sending video", error)
+
+    async def _open_session(self) -> bool:
+        """Open a session, after the backoff of any failure before. False once refused for good."""
+        delay = self._retry_at - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            await self._connect()
+        except SessionRefused as error:
+            await self.push_error(f"{self}: {error}", error, force_treat_as_permanent=True)
+            await self._report(False, str(error), permanent=True)
+            return False
+        except SessionUnavailable as error:
+            await self._failed(str(error), error, error.retry_after)
+            return True
+        await self._report(True)
+        return True
+
+    async def _send(self, frame: InputImageRawFrame, connection: LiveConnection) -> None:
+        jpeg = await self._encode(frame, connection)
+        if jpeg is None:
+            return
+        try:
+            await connection.send(jpeg)
+        except ConnectionClosed:
+            return  # the receive loop reports the close
+        await asyncio.sleep(connection.limits.send_interval)
+
+    async def _failed(
+        self, detail: str, error: Exception, retry_after: float | None = None
+    ) -> None:
+        """Count a failed session, tell downstream, and set when the next may open."""
+        await self._report(False, detail)
+        self._failures += 1
+        if self._failures == FAILURES_TO_REPORT:
+            await self.push_error(f"{self}: {detail}; still retrying", error)
+        wait = retry_after or self._retry
+        self._retry = min(self._retry * 2, MAX_RETRY_S)
+        self._retry_at = time.monotonic() + wait
+        logger.warning(f"{self}: {detail}; retrying in {wait:.1f}s")
+
+    async def _end_after_error(
+        self, connection: LiveConnection | None, doing: str, error: Exception
+    ) -> None:
+        """End the session after an unexpected error, report it, and back off before the next."""
+        detail = f"unexpected error {doing}: {error!r}"
+        logger.opt(exception=error).error(f"{self}: {detail}")
+        await self.push_error(f"{self}: {detail}", error)
+        if connection is not None:
+            if self._connection is connection:
+                self._connection = None
+            try:
+                await connection.close()
+            except Exception as close_error:
+                logger.debug(f"{self}: closing the session after the error: {close_error!r}")
+        await self._failed(detail, error)
 
     async def _connect(self) -> None:
         grant = await reserve_session(
@@ -225,6 +268,9 @@ class EmotiSenseLiveService(AIService):
                 await self._handle(message, connection)
         except ConnectionClosed:
             pass
+        except Exception as error:
+            await self._end_after_error(connection, "reading results", error)
+            return
         if self._connection is connection:
             self._connection = None
         code = connection.close_code
@@ -238,23 +284,37 @@ class EmotiSenseLiveService(AIService):
         else:
             logger.info(f"{self}: live session ended ({code})")
 
-    async def _handle(self, message: dict, connection: LiveConnection) -> None:
-        kind = message.get("type")
+    async def _handle(self, message: dict | None, connection: LiveConnection) -> None:
+        kind = message.get("type") if message is not None else None
         if kind == "frame":
+            seq, timestamp, faces = (message.get(key) for key in ("seq", "timestamp", "faces"))
+            if not _is_result(seq, timestamp, faces):
+                self._skip_malformed(message)
+                return
+            # Results are coming: the session works, so the next failure backs off from the start.
+            self._failures, self._retry = 0, FIRST_RETRY_S
             await self.push_frame(
                 EmotiSenseResultFrame(
-                    analysis_id=connection.analysis_id,
-                    seq=message["seq"],
-                    timestamp=message["timestamp"],
-                    faces=message["faces"],
+                    analysis_id=connection.analysis_id, seq=seq, timestamp=timestamp, faces=faces
                 )
             )
+        elif message is None:
+            self._skip_malformed(message)
         elif kind == "throttled":
             logger.warning(f"{self}: the live service dropped a frame for exceeding its rate")
         elif kind == "error":
             logger.warning(
                 f"{self}: live service error {message.get('code')}: {message.get('detail')}"
             )
+
+    def _skip_malformed(self, message: dict | None) -> None:
+        """Log a message it can't use, at warning level the first time and at debug after that."""
+        text = f"{self}: skipping a live service message it can't read: {message!r}"
+        if self._warned_malformed:
+            logger.debug(text)
+        else:
+            self._warned_malformed = True
+            logger.warning(text)
 
     async def _report(
         self, working: bool, detail: str | None = None, permanent: bool = False
@@ -277,3 +337,15 @@ class EmotiSenseLiveService(AIService):
         if self._receive_task:
             await self.cancel_task(self._receive_task)
             self._receive_task = None
+
+
+def _is_result(seq, timestamp, faces) -> bool:
+    """Whether a ``frame`` message's fields have the shape the result frame promises."""
+    is_number = isinstance(timestamp, int | float) and not isinstance(timestamp, bool)
+    return (
+        isinstance(seq, int)
+        and not isinstance(seq, bool)
+        and (timestamp is None or is_number)
+        and isinstance(faces, dict)
+        and all(isinstance(face, dict) for face in faces.values())
+    )

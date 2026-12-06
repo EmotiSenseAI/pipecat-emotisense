@@ -76,12 +76,22 @@ class LiveConnection:
             raise SessionUnavailable(
                 f"the live service didn't start the session: {error!r}"
             ) from error
+        if not isinstance(message, dict):
+            await websocket.close()
+            raise SessionUnavailable(
+                f"the live service sent an unexpected first message: {message!r}"
+            )
         if message.get("type") != "ready":
             await websocket.close()
             code, detail = message.get("code"), message.get("detail")
             error_type = SessionRefused if code in _REFUSED_CODES else SessionUnavailable
             raise error_type(f"the live service refused the session: {code} {detail or ''}".strip())
-        return cls(websocket, LiveLimits.from_ready(message["limits"]), message.get("analysis_id"))
+        try:
+            limits = LiveLimits.from_ready(message.get("limits"))
+        except ValueError as error:
+            await websocket.close()
+            raise SessionUnavailable(f"the live service's ready message: {error}") from error
+        return cls(websocket, limits, message.get("analysis_id"))
 
     @property
     def close_code(self) -> int | None:
@@ -104,17 +114,22 @@ class LiveConnection:
         """
         await self._websocket.send(jpeg)
 
-    async def messages(self) -> AsyncIterator[dict]:
+    async def messages(self) -> AsyncIterator[dict | None]:
         """The service's messages, until the connection closes.
 
         Yields:
-            Each message.
+            Each message, or None for one that isn't a JSON object, so that one bad message
+            doesn't end the session.
         """
         async for raw in self._websocket:
-            yield json.loads(raw)
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                message = None
+            yield message if isinstance(message, dict) else None
 
     async def close(self) -> None:
-        """End the session: ask the service to stop, then close."""
+        """End the session: ask the service to stop, then close. Safe to call more than once."""
         try:
             await self._websocket.send(json.dumps({"type": "stop"}))
         except ConnectionClosed:

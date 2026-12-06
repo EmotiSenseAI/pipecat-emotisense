@@ -230,3 +230,193 @@ async def test_no_status_while_it_works(live):
         frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)],
     )
     assert not [f for f in down if isinstance(f, EmotiSenseStatusFrame)]
+
+
+READY = {
+    "type": "ready",
+    "analysis_id": "an_1",
+    "limits": {
+        "fps": 5,
+        "burst": BURST,
+        "max_frame_bytes": MAX_FRAME_BYTES,
+        "max_width": MAX_WIDTH,
+        "max_height": MAX_HEIGHT,
+    },
+}
+
+
+def _result(seq):
+    return json.dumps({"type": "frame", "seq": seq, "timestamp": 0.2, "faces": {"face_1": face()}})
+
+
+class ScriptedLiveService:
+    """Runs each new session through the next script; the last one repeats."""
+
+    def __init__(self):
+        self.scripts = []
+        self.sessions = 0
+
+    async def handle(self, websocket):
+        self.sessions += 1
+        script = self.scripts[min(self.sessions, len(self.scripts)) - 1]
+        await websocket.send(json.dumps(READY))
+        await script(websocket)
+
+
+async def _answer_each(websocket):
+    """A result for each frame, until the client stops."""
+    seq = 0
+    async for data in websocket:
+        if isinstance(data, str):
+            return
+        seq += 1
+        await websocket.send(_result(seq))
+
+
+@pytest.fixture
+async def scripted(monkeypatch):
+    fake = ScriptedLiveService()
+    async with serve(fake.handle, "127.0.0.1", 0, subprotocols=["fer-live.v1"]) as server:
+        port = server.sockets[0].getsockname()[1]
+
+        async def reserve(*args):
+            return LiveSessionGrant(url=f"ws://127.0.0.1:{port}/v1/live", token="tok")
+
+        monkeypatch.setattr(service_module, "reserve_session", reserve)
+        # Retry quickly, so a test sees the session after a failure.
+        monkeypatch.setattr(service_module, "FIRST_RETRY_S", 0.1)
+        yield fake
+
+
+def _split(down, up):
+    errors = [f.error for f in up if isinstance(f, ErrorFrame)]
+    statuses = [(f.working, f.permanent) for f in down if isinstance(f, EmotiSenseStatusFrame)]
+    results = [f for f in down if isinstance(f, EmotiSenseResultFrame)]
+    return errors, statuses, results
+
+
+async def test_a_permanent_close_stops_the_service_for_good(scripted):
+    async def close_after_one(websocket):
+        await websocket.recv()
+        await websocket.send(_result(1))
+        await websocket.close(1008, "too many violations")
+
+    scripted.scripts = [close_after_one]
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)],
+    )
+    errors, statuses, results = _split(down, up)
+    assert len(errors) == 1 and "1008 too many violations" in errors[0]
+    assert statuses == [(False, True)]
+    assert len(results) == 1
+    # Its send task is gone: later video opens no new session.
+    assert scripted.sessions == 1
+
+
+async def test_messages_it_cant_read_are_skipped_and_the_session_goes_on(scripted):
+    unreadable = [
+        "not json",
+        "[1, 2]",
+        json.dumps({"type": "frame", "seq": "one", "timestamp": 0.2, "faces": {}}),
+        json.dumps({"type": "frame", "seq": 1, "timestamp": 0.2, "faces": {"face_1": "oops"}}),
+        json.dumps({"type": "frame", "seq": True, "timestamp": 0.2, "faces": {}}),
+        json.dumps({"type": "frame", "seq": 1, "timestamp": "soon", "faces": {}}),
+        json.dumps({"type": "throttled"}),
+        json.dumps({"type": "error", "code": "bad_frame", "detail": "not a JPEG"}),
+        json.dumps({"type": "something_new"}),
+    ]
+
+    async def noise_then_results(websocket):
+        await websocket.recv()
+        for message in unreadable:
+            await websocket.send(message)
+        await _answer_each(websocket)
+
+    scripted.scripts = [noise_then_results]
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1.5, _camera()), SleepFrame(sleep=0.3)],
+    )
+    errors, statuses, results = _split(down, up)
+    assert errors == [] and statuses == []
+    assert results and all(isinstance(r.seq, int) and "face_1" in r.faces for r in results)
+    assert scripted.sessions == 1
+
+
+async def test_an_unexpected_error_reading_results_ends_the_session_and_retries(
+    scripted, monkeypatch
+):
+    scripted.scripts = [_answer_each]
+    handle, calls = EmotiSenseLiveService._handle, []
+
+    async def failing_once(self, message, connection):
+        calls.append(message)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        await handle(self, message, connection)
+
+    monkeypatch.setattr(EmotiSenseLiveService, "_handle", failing_once)
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(2, _camera()), SleepFrame(sleep=0.3)],
+    )
+    errors, statuses, results = _split(down, up)
+    assert len(errors) == 1 and "unexpected error reading results" in errors[0]
+    assert "boom" in errors[0]
+    assert statuses == [(False, False), (True, False)]
+    assert scripted.sessions == 2 and results
+
+
+async def test_an_unexpected_error_sending_video_ends_the_session_and_retries(
+    scripted, monkeypatch
+):
+    scripted.scripts = [_answer_each]
+    encode, calls = service_module.encode_jpeg, []
+
+    def failing_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return encode(*args)
+
+    monkeypatch.setattr(service_module, "encode_jpeg", failing_once)
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(2, _camera()), SleepFrame(sleep=0.3)],
+    )
+    errors, statuses, results = _split(down, up)
+    assert len(errors) == 1 and "unexpected error sending video" in errors[0]
+    assert statuses == [(False, False), (True, False)]
+    assert scripted.sessions == 2 and results
+
+
+@pytest.mark.parametrize("live", [5], indirect=True)
+async def test_frames_it_cant_read_are_skipped(live):
+    broken = InputImageRawFrame(image=b"\x00" * 10, size=(640, 480), format="RGB")
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1, broken), SleepFrame(sleep=0.3)],
+    )
+    errors, statuses, results = _split(down, up)
+    assert errors == [] and statuses == [] and results == []
+    assert live.accepted == 0 and live.refused == []
+
+
+async def test_lasting_unavailability_is_an_error_once_after_three_failures(monkeypatch):
+    calls = []
+
+    async def reserve(*args):
+        calls.append(args)
+        raise SessionUnavailable("no capacity", retry_after=0.05)
+
+    monkeypatch.setattr(service_module, "reserve_session", reserve)
+    down, up = await run_test(
+        EmotiSenseLiveService(api_key="key"),
+        frames_to_send=[*_at_30fps(1, _camera()), SleepFrame(sleep=0.2)],
+    )
+    errors, statuses, _ = _split(down, up)
+    assert len(calls) > 3
+    assert len(errors) == 1 and "no capacity; still retrying" in errors[0]
+    # Downstream hears it once, not on every failure.
+    assert statuses == [(False, False)]

@@ -68,7 +68,8 @@ async def reserve_session(
 
     Raises:
         SessionRefused: The API refused in a way retrying won't change.
-        SessionUnavailable: The API couldn't be reached or had no session to give now.
+        SessionUnavailable: The API couldn't be reached, had no session to give now, or answered
+            in a way this version doesn't understand.
     """
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
     try:
@@ -89,9 +90,14 @@ async def reserve_session(
     except (aiohttp.ClientError, TimeoutError) as error:
         raise SessionUnavailable(f"couldn't reach the EmotiSense API: {error!r}") from error
 
-    if status == 201 and isinstance(body, dict):
-        data = body["data"]
-        return LiveSessionGrant(url=data["url"], token=data["token"])
+    if status == 201:
+        try:
+            data = body["data"]
+            return LiveSessionGrant(url=data["url"], token=data["token"])
+        except (KeyError, TypeError) as error:
+            raise SessionUnavailable(
+                f"the EmotiSense API reserved a live session but sent a response it can't read: {error!r}"
+            ) from error
     detail = body.get("detail") if isinstance(body, dict) else None
     message = f"reserving a live session failed with HTTP {status}: {detail or 'no detail'}"
     if status in _REFUSED_STATUSES:

@@ -37,13 +37,22 @@ class LiveLimits:
 
         Returns:
             The limits.
+
+        Raises:
+            ValueError: A limit is missing, not a number, or not positive.
         """
-        return cls(
-            fps=float(limits["fps"]),
-            max_frame_bytes=int(limits["max_frame_bytes"]),
-            max_width=int(limits["max_width"]),
-            max_height=int(limits["max_height"]),
-        )
+        try:
+            parsed = cls(
+                fps=float(limits["fps"]),
+                max_frame_bytes=int(limits["max_frame_bytes"]),
+                max_width=int(limits["max_width"]),
+                max_height=int(limits["max_height"]),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"unreadable session limits {limits!r}: {error!r}") from error
+        if min(parsed.fps, parsed.max_frame_bytes, parsed.max_width, parsed.max_height) <= 0:
+            raise ValueError(f"session limits must be positive: {limits!r}")
+        return parsed
 
     @property
     def send_interval(self) -> float:
