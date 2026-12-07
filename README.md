@@ -152,7 +152,8 @@ The extension adds instructions to the system instruction that describe the two 
 interpret the facial expression analysis results. These instructions are configurable (see
 [below](#changing-what-the-llm-is-told)). When Pipecat's expressive conversation feature is enabled
 and a perception service reads the user's speech, its RCS annotation is retained at the beginning of
-`<user_speech>`.
+`<user_speech>`. A merged message has a single RCS annotation, merged the way Pipecat merges the
+readings of a turn.
 
 The user message remains a string, preserving compatibility with components such as
 `Mem0MemoryService`. These components also receive the facial expression summary.

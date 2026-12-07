@@ -2,7 +2,7 @@
 
 import pytest
 from conftest import face
-from pipecat.expressive.perception import PerceptionCapabilities, PerceptionTerm
+from pipecat.expressive.perception import PerceptionCapabilities, PerceptionSignal, PerceptionTerm
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -605,3 +605,51 @@ async def test_through_the_user_aggregator_a_turn_ended_too_soon():
         "<user_speech>My friend booked me a lesson. I've never surfed.</user_speech>"
     )
     assert [m["role"] for m in context.messages] == ["user"]
+
+
+async def test_a_turn_ended_too_soon_gets_one_rcs_reading():
+    def tone(label, confidence):
+        return [PerceptionSignal("tone", labels=[(label, confidence), ("neutral", 0.2)])]
+
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    user = LLMUserAggregator(
+        LLMContext(),
+        params=LLMUserAggregatorParams(
+            user_turn_strategies=UserTurnStrategies(
+                start=[VADUserTurnStartStrategy()],
+                stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.3)],
+            )
+        ),
+    )
+    said = [
+        ("My friend booked me a lesson.", tone("happy", 0.7)),
+        ("I've never surfed.", tone("fearful", 0.6)),
+    ]
+    await run_test(
+        Pipeline([user, llm]),
+        pipeline_params=PipelineParams(enable_expressive_conversation=True),
+        frames_to_send=[
+            _rcs(),
+            *[
+                frame
+                for text, perception in said
+                for frame in (
+                    VADUserStartedSpeakingFrame(),
+                    TranscriptionFrame(
+                        text=text, user_id="u", timestamp="now", perception=perception
+                    ),
+                    VADUserStoppedSpeakingFrame(),
+                    SleepFrame(sleep=0.6),
+                )
+            ],
+        ],
+    )
+    first, second = llm.runs
+    assert first[-1]["content"].endswith(
+        "<user_speech>([tone happy=0.70, neutral=0.20]) My friend booked me a lesson.</user_speech>"
+    )
+    # One reading at the head, keeping the higher of each label, as Pipecat merges a turn's readings.
+    assert second[-1]["content"].endswith(
+        "<user_speech>([tone happy=0.70, fearful=0.60, neutral=0.20]) My friend booked me a lesson. "
+        "I've never surfed.</user_speech>"
+    )
