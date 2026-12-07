@@ -31,7 +31,7 @@ class LiveConnection:
 
     Parameters:
         limits: What the session accepts.
-        analysis_id: The session's analysis, to fetch its full result afterwards.
+        analysis_id: The session's analysis, to fetch its full result afterward.
     """
 
     def __init__(self, websocket: ClientConnection, limits: LiveLimits, analysis_id: str | None):
@@ -67,7 +67,7 @@ class LiveConnection:
                 additional_headers={"Authorization": f"Bearer {grant.token}"},
                 open_timeout=OPEN_TIMEOUT_S,
             )
-        except Exception as error:  # noqa: BLE001 - network, handshake and HTTP refusals alike
+        except Exception as error:  # noqa: BLE001 - network, handshake, and HTTP refusals alike
             raise SessionUnavailable(f"couldn't connect to the live service: {error!r}") from error
         try:
             message = json.loads(await asyncio.wait_for(websocket.recv(), OPEN_TIMEOUT_S))

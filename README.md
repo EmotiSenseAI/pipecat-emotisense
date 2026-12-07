@@ -213,7 +213,7 @@ Each analysis result returned by the live API is sent downstream as an `EmotiSen
 | `analysis_id` | Analysis ID of the session, used to retrieve the full analysis result through the analyses API |
 | `seq` | Sequence number of the result within the session, starting at 1 |
 | `timestamp` | Timestamp of the analyzed frame in seconds relative to the start of the session |
-| `faces` | Per-frame data for each tracked face, keyed by face ID, using the same structure as the `frames` of a video result: `face_bounding_box`, `head_pose`, `gaze` and `expression_analysis` (`facial_movement`, `facial_expression_characteristics`, `facial_interpretation`) |
+| `faces` | Per-frame data for each tracked face, keyed by face ID, using the same structure as the `frames` of a video result: `face_bounding_box`, `head_pose`, `gaze`, and `expression_analysis` (`facial_movement`, `facial_expression_characteristics`, `facial_interpretation`) |
 
 `EmotiSenseResultFrame` is a system frame and is not discarded when the user interrupts the agent.
 

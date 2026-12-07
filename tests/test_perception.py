@@ -50,6 +50,15 @@ def test_one_clause_per_duration_mark():
     )
 
 
+def test_three_or_more_take_the_oxford_comma():
+    told = _told(
+        (6, face({"confusion": 0.6, "frustration": 0.5, "concentration": 0.45})), (1, CALM)
+    )
+    assert told == (
+        "They looked confused (0.60), frustrated (0.50), and focused (0.45) most of the time."
+    )
+
+
 def test_most_of_the_time_needs_two_seconds():
     # Over half of a 3 s part, but under 2 s.
     assert _told((1.8, face({}, FURROW)), (1.2, CALM)) == "They furrowed their eyebrows."

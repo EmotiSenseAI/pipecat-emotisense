@@ -123,7 +123,7 @@ class Part:
     """A stretch of the turn, told under a label of its own.
 
     Parameters:
-        kind: ``BOT``, ``PAUSE`` or ``USER``.
+        kind: ``BOT``, ``PAUSE``, or ``USER``.
         start: When it began, in seconds on the results' clock.
         end: When it ended.
         interrupted: For ``BOT``, whether the user cut the bot off.
@@ -138,7 +138,7 @@ class Part:
 @dataclass(frozen=True)
 class _Told:
     sentences: list[str]
-    has_expressions: bool  # movements, interpretations or the overall direction
+    has_expressions: bool  # movements, interpretations, or the overall direction
     no_video_throughout: bool
 
 
@@ -389,7 +389,9 @@ def _mark(seconds: float, length: float) -> str:
 
 
 def _join(items: list[str]) -> str:
-    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])}, and {items[-1]}"  # with the Oxford comma
 
 
 def _clauses(phrases: list[tuple[str, str]], shared: str = "") -> str:
