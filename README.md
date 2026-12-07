@@ -50,7 +50,10 @@ pip install -e .
 
 ## Quick Start
 
-1. Get your EmotiSense API key at https://platform.emotisense.ai/dashboard/api-keys
+1. Create an EmotiSense account and an API key on the
+   [EmotiSense platform](https://platform.emotisense.ai/dashboard/api-keys). Live sessions are
+   billed by the seconds of video analyzed, and new accounts come with a free allowance; see the
+   platform for prices.
 
 2. Set the environment variable:
 
