@@ -24,7 +24,9 @@ First release. Requires Pipecat 1.17 or later and Python 3.11 or later.
   refused or unavailable session) and when it works again.
 - `EmotiSenseFaceExtension`: an LLM extension that tells the LLM, in each user message, what the
   user's face showed while the bot spoke, in the pause after, and while the user spoke, and adds to
-  the system instruction how to read it. It works alongside Pipecat's expressive conversation.
+  the system instruction how to read it. It works alongside Pipecat's expressive conversation. When
+  the user speaks on after their turn was taken as over, before the bot answers, it merges their
+  next message into the last one, with what their face showed from the turn's start.
 - `FaceInstructions`: the parts of that system instruction, to replace or extend.
 - An example voice agent (`examples/bot.py`) with Deepgram, OpenAI, and Cartesia, each on Pipecat's
   default model.

@@ -168,6 +168,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
     and ``<user_speech>``, what they said. It adds to the system instruction how to read them, and, with
     Pipecat's expressive conversation reading the user's speech, where that reading now is.
 
+    When the user speaks on after their turn was taken as over, before the bot answers, their next message
+    joins the last one: one message for the turn, with what their face showed from its start.
+
     The instruction it adds is in parts (:class:`FaceInstructions`), each of which you can replace with
     your own text or leave out, and you can add lines of your own after them::
 
@@ -229,6 +232,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         self._warned_speculation = False
         self._speculating = False  # a speculative run since the last run on a whole turn
         self._user_stopped_at: float | None = None
+        # The user message last written, and what the user said in it, to merge a turn that wasn't over.
+        self._written: dict | None = None
+        self._written_speech = ""
 
     async def setup(self, setup: FrameProcessorSetup):
         """Set up the extension, as the LLM service is set up.
@@ -316,12 +322,31 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
                     f"{self}: no EmotiSense results so far: is EmotiSenseLiveService in the pipeline before the "
                     "LLM, and the camera on?"
                 )
+        # The message right before this one is the last we wrote, with no answer between: the user spoke on
+        # before the bot said a word, and their turn detection had ended the turn too soon. (Once the bot has
+        # said something, an interruption writes it to the context, between the two.) It's one turn, so it
+        # gets one message, its face told from the turn's start: else the LLM answers this part's face and
+        # loses sight of the rest.
+        merging = (
+            index > 0
+            and self._written is not None
+            and messages[index - 1] is self._written
+            and self._timeline.reopen()
+        )
+        if merging:
+            content = f"{self._written_speech} {content}"
+            del messages[index]
+            index -= 1
         face = self._timeline.describe(now)
         if self._not_working and face == NO_VIDEO_TURN:
             face = STOPPED_TURN if self._stopped else UNAVAILABLE_TURN
-        logger.debug(f"{self}: the user's face this turn: {face}")
+        logger.debug(
+            f"{self}: the user's face this turn{' (merged with their last message)' if merging else ''}: {face}"
+        )
         # A new message rather than a change to the old one, which a component before the LLM may still hold.
-        messages[index] = {
+        self._written = {
             **messages[index],
             "content": f"<{FACE_TAG}>\n{face}\n</{FACE_TAG}>\n<{SPEECH_TAG}>{content}</{SPEECH_TAG}>",
         }
+        self._written_speech = content
+        messages[index] = self._written

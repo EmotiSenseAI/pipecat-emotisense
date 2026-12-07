@@ -143,6 +143,11 @@ or the user looked away. One-frame flickers and low scores are excluded. Facial 
 results are not reported during the calibration period of approximately five seconds at the start of
 each session, when the system establishes a reference for the user's face.
 
+If the user continues speaking after Pipecat has ended their turn but before the agent responds, the
+extension merges the new user message into the previous one. The merged message has a single
+`<user_face>` that covers the whole turn, so the LLM responds to the turn as a whole rather than only
+to its last part.
+
 The extension adds instructions to the system instruction that describe the two tags and how to
 interpret the facial expression analysis results. These instructions are configurable (see
 [below](#changing-what-the-llm-is-told)). When Pipecat's expressive conversation feature is enabled
