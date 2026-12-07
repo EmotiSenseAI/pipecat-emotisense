@@ -20,7 +20,7 @@ class EmotiSenseResultFrame(SystemFrame):
     Parameters:
         analysis_id: The session's analysis, to fetch its full result later.
         seq: The result's number in the session, from 1.
-        timestamp: Seconds into the session of the analysed frame, or None with no face.
+        timestamp: Seconds into the session of the analyzed frame, or None with no face.
         faces: Each tracked face's frame object, keyed by face id, as in the video result JSON.
     """
 
@@ -39,8 +39,8 @@ class EmotiSenseResultFrame(SystemFrame):
 class EmotiSenseStatusFrame(SystemFrame):
     """Whether the EmotiSense live service is reading the user's face, pushed when that changes.
 
-    The service pushes one when it stops working (no API key, a refused or unavailable session, a
-    session the live service closed for good) and, if it was only unavailable, another when it works
+    The service pushes one when it stops working (no API key, a refused or unavailable session, or
+    a session the live service closed for good) and, if it was only unavailable, another when it works
     again. Until the first, assume it works.
 
     Parameters:

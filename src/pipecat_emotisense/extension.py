@@ -99,7 +99,7 @@ class FaceInstructions:
     )
     RESPONDING_QUIET = (
         "Read their face together with their words, but don't mention it unless they ask about it: let what it "
-        "tells you shape your reply instead, its tone, what you ask and how much you say, as a tactful person "
+        "tells you shape your reply instead, its tone, what you ask, and how much you say, as a tactful person "
         "would, while answering what they said. When they ask what you see, tell them plainly."
     )
     DISCLOSURE = (
@@ -164,7 +164,7 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
 
     It reads the service's result and status frames, and when the bot and the user start and stop speaking. When the
     user's turn ends, before the LLM runs on it, it rewrites that turn's user message as two parts:
-    ``<user_face>``, what their face showed while the bot spoke, in the pause after and while they spoke,
+    ``<user_face>``, what their face showed while the bot spoke, in the pause after, and while they spoke,
     and ``<user_speech>``, what they said. It adds to the system instruction how to read them, and, with
     Pipecat's expressive conversation reading the user's speech, where that reading now is.
 

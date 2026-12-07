@@ -25,7 +25,7 @@ class EmotiSenseLiveSettings(ServiceSettings):
 
     Parameters:
         detection_sensitivity: How readily a facial movement is reported: ``very_low``,
-            ``low``, ``medium``, ``high`` or ``very_high``.
+            ``low``, ``medium``, ``high``, or ``very_high``.
     """
 
     detection_sensitivity: DetectionSensitivity | NotGiven = field(
