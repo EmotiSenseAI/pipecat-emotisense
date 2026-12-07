@@ -9,11 +9,12 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "pipecat-ai>=1.17.0,<2",
-    # Imported directly; Pipecat needs them too, at these versions.
+    # Imported directly. Pipecat needs them too, at these floors, except websockets: the
+    # connection's close_code, which tells a permanent close apart, came in 14.1.
     "aiohttp>=3.14.4",
     "loguru>=0.7.3",
     "Pillow>=11.1.0",
-    "websockets>=13.1",
+    "websockets>=14.1",
 ]
 license = "BSD-2-Clause"
 license-files = ["LICEN[CS]E*"]

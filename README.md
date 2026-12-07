@@ -12,7 +12,7 @@ Maintained by EmotiSense AI, the company behind the EmotiSense API.
 
 ## Pipecat Compatibility
 
-**Tested with Pipecat v1.17.0**
+**Tested with Pipecat v1.18.0**
 
 Requires Python 3.11 or later.
 
@@ -322,9 +322,9 @@ and ensure that the use of the API is consistent with your application's privacy
 
 ## Examples
 
-See [`examples/bot.py`](examples/bot.py) for an example of a browser-based voice agent with facial
-expression analysis. It uses Deepgram for speech-to-text, OpenAI for the LLM, and Cartesia for
-text-to-speech.
+See [`examples/bot.py`](https://github.com/EmotiSenseAI/pipecat-emotisense/blob/main/examples/bot.py)
+for an example of a browser-based voice agent with facial expression analysis. It uses Deepgram for
+speech-to-text, OpenAI for the LLM, and Cartesia for text-to-speech.
 
 ```bash
 git clone https://github.com/EmotiSenseAI/pipecat-emotisense.git
@@ -351,4 +351,4 @@ The tests run against a local mock of the live API that enforces the session lim
 
 ## License
 
-BSD 2-Clause — see [LICENSE](LICENSE).
+BSD 2-Clause — see [LICENSE](https://github.com/EmotiSenseAI/pipecat-emotisense/blob/main/LICENSE).
