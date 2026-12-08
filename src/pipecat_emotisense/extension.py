@@ -237,6 +237,7 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         self._warned_speculation = False
         self._speculating = False  # a speculative run since the last run on a whole turn
         self._user_stopped_at: float | None = None
+        self._bot_speaking = False
         # The user message last written, and what the user said in it, to merge a turn that wasn't over.
         self._written: dict | None = None
         self._written_speech = ""
@@ -276,6 +277,7 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
             self._stopped = not frame.working and frame.permanent
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
             started = isinstance(frame, BotStartedSpeakingFrame)
+            self._bot_speaking = started
             if started and self._speculating:
                 # The bot speaks with no run on the whole turn: a speculation was confirmed, and its turn
                 # ended when the user stopped. The next turn starts there, though this one went untold.
@@ -337,11 +339,13 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         # before the bot said a word, and their turn detection had ended the turn too soon. (Once the bot has
         # said something, an interruption writes it to the context, between the two.) It's one turn, so it
         # gets one message, its face told from the turn's start: else the LLM answers this part's face and
-        # loses sight of the rest.
+        # loses sight of the rest. Not while the bot is speaking, though: with interruptions off, the user can
+        # speak over its answer, which reaches the context only once it has finished.
         part = self._said if self._said and _spoken(*self._said) == content else None
         self._said = None
         merging = (
-            index > 0
+            not self._bot_speaking
+            and index > 0
             and self._written is not None
             and messages[index - 1] is self._written
             and self._timeline.reopen()
@@ -372,7 +376,11 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
 
 
 def _spoken(text: str, perception: list | None) -> str | None:
-    """A part of the user's turn as the user aggregator writes it: its RCS reading, if any, then the text."""
+    """A part of the user's turn as the user aggregator writes it: its RCS reading, if any, then the text.
+
+    None for a part with a reading when Pipecat's formatter is gone (expressive conversation is alpha): it
+    matches no message, so the part goes unknown and a merge joins the parts as they were written.
+    """
     if not perception:
         return text
     return f"{format_perception(perception)} {text}" if format_perception else None

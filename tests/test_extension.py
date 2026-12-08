@@ -8,6 +8,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
     LLMContextFrame,
+    LLMContextUserTurnFrame,
     PerceptionMetadataFrame,
     TranscriptionFrame,
     UserStartedSpeakingFrame,
@@ -279,6 +280,91 @@ async def test_a_turn_after_the_bot_said_something_is_its_own(clock):
         "<user_speech>My friend booked me a surfing lesson.</user_speech>"
     )
     assert context.messages[3]["content"].endswith("<user_speech>Wait.</user_speech>")
+
+
+async def test_speaking_over_the_bots_answer_is_a_turn_of_its_own(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    # With interruptions off, the user speaks while the bot answers: its answer reaches the context
+    # only once it has finished, after the user's message.
+    await _feed(extension, clock, [(8.6, BotStartedSpeakingFrame())])
+    await _speak_on(extension, clock, context, 9.0, "Sounds good.")
+    assert [m["role"] for m in context.messages] == ["assistant", "user", "user"]
+    assert context.messages[1]["content"].endswith(
+        "<user_speech>My friend booked me a surfing lesson.</user_speech>"
+    )
+    # Told from where the last turn ended, not from its start.
+    content = context.messages[2]["content"]
+    assert "(4 s)" not in content
+    assert content.endswith("<user_speech>Sounds good.</user_speech>")
+
+
+def _tone(label, confidence):
+    return [PerceptionSignal("tone", labels=[(label, confidence)])]
+
+
+async def _say(extension, clock, context, start, text, written, perception):
+    """The user speaks for 2 s, and the aggregator writes `written` for the `text` it heard."""
+    await _feed(
+        extension,
+        clock,
+        [(start, UserStartedSpeakingFrame()), (start + 2, UserStoppedSpeakingFrame())],
+    )
+    context.add_message({"role": "user", "content": written})
+    turn = LLMContextUserTurnFrame(text=text, timestamp="", perception=perception)
+    await extension.process_frame(turn, DOWN)
+    clock.now = start + 2
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+
+
+async def test_parts_it_cant_match_to_their_reading_are_joined_as_written(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext()
+    happy, fearful = _tone("happy", 0.7), _tone("fearful", 0.6)
+    await _say(extension, clock, context, 0, "Hi.", "([tone happy=0.70]) Hi.", happy)
+    # A processor before the LLM changed the second part: it no longer matches what was heard.
+    edited = "([tone fearful=0.60]) I'm Sam (edited)."
+    await _say(extension, clock, context, 2.5, "I'm Sam.", edited, fearful)
+    assert [m["role"] for m in context.messages] == ["user"]
+    assert context.messages[0]["content"].endswith(
+        f"<user_speech>([tone happy=0.70]) Hi. {edited}</user_speech>"
+    )
+
+
+async def test_parts_it_matches_get_one_reading(clock):
+    extension = EmotiSenseFaceExtension()
+    context = LLMContext()
+    happy, fearful = _tone("happy", 0.7), _tone("fearful", 0.6)
+    await _say(extension, clock, context, 0, "Hi.", "([tone happy=0.70]) Hi.", happy)
+    said = "I'm Sam."
+    await _say(extension, clock, context, 2.5, said, f"([tone fearful=0.60]) {said}", fearful)
+    assert context.messages[0]["content"].endswith(
+        "<user_speech>([tone happy=0.70, fearful=0.60]) Hi. I'm Sam.</user_speech>"
+    )
+
+
+async def test_a_confirmed_speculation_after_a_split_turn_is_left_as_it_was(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    # The user speaks on and the bot answers speculatively: the run is left alone, and once the
+    # speculation is confirmed the aggregator writes the turn with no run of its own.
+    await _feed(extension, clock, [(8.6, UserStartedSpeakingFrame())])
+    provisional = LLMContext([*context.messages, {"role": "user", "content": "Is it hard?"}])
+    clock.now = 9.5
+    await extension.process_frame(LLMContextFrame(context=provisional, speculation=True), DOWN)
+    await _feed(extension, clock, [(10.0, UserStoppedSpeakingFrame())])
+    context.add_message({"role": "user", "content": "Is it hard?"})
+    turn = LLMContextUserTurnFrame(text="Is it hard?", timestamp="")
+    await extension.process_frame(turn, DOWN)
+    # The bot starts the held answer and is cut off before a word; the user speaks on.
+    await _feed(
+        extension, clock, [(10.2, BotStartedSpeakingFrame()), (10.25, BotStoppedSpeakingFrame())]
+    )
+    await _speak_on(extension, clock, context, 10.25, "I can't swim.")
+    # Only a message it wrote is merged into: the confirmed one stays, and this part is its own.
+    assert [m["role"] for m in context.messages] == ["assistant", "user", "user", "user"]
+    assert context.messages[2]["content"] == "Is it hard?"
+    assert context.messages[3]["content"].endswith("<user_speech>I can't swim.</user_speech>")
 
 
 async def test_runs_with_nothing_to_rewrite(clock):
