@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-07
+## [0.1.0] - 2026-12-08
 
 First release. Requires Pipecat 1.17 or later (tested with 1.18) and Python 3.11 or later.
 
