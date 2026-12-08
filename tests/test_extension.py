@@ -2,7 +2,7 @@
 
 import pytest
 from conftest import face
-from pipecat.expressive.perception import PerceptionCapabilities, PerceptionTerm
+from pipecat.expressive.perception import PerceptionCapabilities, PerceptionSignal, PerceptionTerm
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -171,6 +171,114 @@ async def test_the_next_turn_starts_where_the_last_ended(clock):
     assert context.messages[-1]["content"] == (
         "<user_face>\nNo notable facial expressions on their face this turn.\n</user_face>\n<user_speech>Stop.</user_speech>"
     )
+
+
+async def _split_turn(extension, clock):
+    """A turn ended too soon: the bot spoke, then the user, and the LLM ran on what they had said so far."""
+    context = LLMContext(
+        [
+            {"role": "assistant", "content": "Hi!"},
+            {"role": "user", "content": "My friend booked me a surfing lesson."},
+        ]
+    )
+    await _feed(
+        extension,
+        clock,
+        [
+            (0.0, BotStartedSpeakingFrame()),
+            *_every(0, 4, face({})),
+            (4.0, BotStoppedSpeakingFrame()),
+            *_every(4, 5, face({})),
+            (5.0, UserStartedSpeakingFrame()),
+            *_every(5, 8, face({"confusion": 0.6}, FURROW)),
+            (8.0, UserStoppedSpeakingFrame()),
+        ],
+    )
+    clock.now = 8.0
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+    return context
+
+
+async def _speak_on(extension, clock, context, start, text):
+    """The user speaks on for 2 s before the bot answers, and the LLM runs again."""
+    await _feed(
+        extension,
+        clock,
+        [
+            (start, UserStartedSpeakingFrame()),
+            *_every(start, start + 2, face({})),
+            (start + 2, UserStoppedSpeakingFrame()),
+        ],
+    )
+    context.add_message({"role": "user", "content": text})
+    clock.now = start + 2
+    await extension.process_frame(LLMContextFrame(context=context), DOWN)
+
+
+async def test_a_turn_the_user_spoke_on_in_is_one_message(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    await _speak_on(extension, clock, context, 8.6, "I've never surfed.")
+    # One message for the turn, its face told from the turn's start, not just the part since the first run.
+    assert [m["role"] for m in context.messages] == ["assistant", "user"]
+    assert context.messages[1]["content"] == (
+        "<user_face>\n"
+        "While you spoke (4 s): There were no notable facial expressions on their face.\n"
+        "During the pause (1 s): There were no notable facial expressions on their face.\n"
+        "While the user spoke (6 s): They furrowed their eyebrows most of the time. They looked confused (0.60) "
+        "most of the time.\n"
+        "</user_face>\n"
+        "<user_speech>My friend booked me a surfing lesson. I've never surfed.</user_speech>"
+    )
+
+
+async def test_a_turn_split_more_than_once_is_still_one_message(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    await _speak_on(extension, clock, context, 8.6, "I've never surfed.")
+    await _speak_on(extension, clock, context, 11.0, "Any tips?")
+    assert [m["role"] for m in context.messages] == ["assistant", "user"]
+    content = context.messages[1]["content"]
+    assert content.startswith("<user_face>\nWhile you spoke (4 s):")
+    assert content.endswith(
+        "<user_speech>My friend booked me a surfing lesson. I've never surfed. Any tips?</user_speech>"
+    )
+
+
+async def test_a_bot_cut_off_before_a_word_didnt_answer(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    # The bot starts answering and is cut off at once: none of its words reach the context.
+    await _feed(
+        extension, clock, [(8.6, BotStartedSpeakingFrame()), (8.62, BotStoppedSpeakingFrame())]
+    )
+    await _speak_on(extension, clock, context, 8.62, "I've never surfed.")
+    assert [m["role"] for m in context.messages] == ["assistant", "user"]
+    content = context.messages[1]["content"]
+    # Still the turn's parts, without one for the start of an answer that never came.
+    assert content.startswith(
+        "<user_face>\nWhile you spoke (4 s): There were no notable facial expressions on their face.\n"
+        "During the pause (1 s):"
+    )
+    assert content.count("While you spoke") == 1
+    assert content.endswith(
+        "<user_speech>My friend booked me a surfing lesson. I've never surfed.</user_speech>"
+    )
+
+
+async def test_a_turn_after_the_bot_said_something_is_its_own(clock):
+    extension = EmotiSenseFaceExtension()
+    context = await _split_turn(extension, clock)
+    await _feed(
+        extension, clock, [(8.6, BotStartedSpeakingFrame()), (9.4, BotStoppedSpeakingFrame())]
+    )
+    context.add_message({"role": "assistant", "content": "That sounds"})  # as far as it got
+    await _speak_on(extension, clock, context, 9.4, "Wait.")
+    assert [m["role"] for m in context.messages] == ["assistant", "user", "assistant", "user"]
+    assert context.messages[1]["content"].endswith(
+        "<user_speech>My friend booked me a surfing lesson.</user_speech>"
+    )
+    assert context.messages[3]["content"].endswith("<user_speech>Wait.</user_speech>")
 
 
 async def test_runs_with_nothing_to_rewrite(clock):
@@ -459,3 +567,89 @@ async def test_through_the_user_aggregator():
         "<user_face>\nWhile the user spoke (1 s): They furrowed their eyebrows"
     )
     assert content.endswith("<user_speech>Do you see me?</user_speech>")
+
+
+async def test_through_the_user_aggregator_a_turn_ended_too_soon():
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    context = LLMContext()
+    user = LLMUserAggregator(
+        context,
+        params=LLMUserAggregatorParams(
+            user_turn_strategies=UserTurnStrategies(
+                start=[VADUserTurnStartStrategy()],
+                stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.3)],
+            )
+        ),
+    )
+    results = [_result(seq, face({"confusion": 0.6}, FURROW)) for seq in range(1, 11)]
+    await run_test(
+        Pipeline([user, llm]),
+        frames_to_send=[
+            VADUserStartedSpeakingFrame(),
+            *[frame for result in results for frame in (result, SleepFrame(sleep=0.1))],
+            TranscriptionFrame(text="My friend booked me a lesson.", user_id="u", timestamp="now"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.6),  # the turn ends and the LLM runs
+            VADUserStartedSpeakingFrame(),  # before the bot answers
+            TranscriptionFrame(text="I've never surfed.", user_id="u", timestamp="now"),
+            VADUserStoppedSpeakingFrame(),
+            SleepFrame(sleep=0.6),
+        ],
+    )
+    first, second = llm.runs
+    assert [m["role"] for m in second] == ["user"]
+    assert second[0]["content"].startswith(
+        "<user_face>\nWhile the user spoke (2 s): They furrowed their eyebrows"
+    )
+    assert second[0]["content"].endswith(
+        "<user_speech>My friend booked me a lesson. I've never surfed.</user_speech>"
+    )
+    assert [m["role"] for m in context.messages] == ["user"]
+
+
+async def test_a_turn_ended_too_soon_gets_one_rcs_reading():
+    def tone(label, confidence):
+        return [PerceptionSignal("tone", labels=[(label, confidence), ("neutral", 0.2)])]
+
+    llm = FakeLLM(EmotiSenseFaceExtension())
+    user = LLMUserAggregator(
+        LLMContext(),
+        params=LLMUserAggregatorParams(
+            user_turn_strategies=UserTurnStrategies(
+                start=[VADUserTurnStartStrategy()],
+                stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.3)],
+            )
+        ),
+    )
+    said = [
+        ("My friend booked me a lesson.", tone("happy", 0.7)),
+        ("I've never surfed.", tone("fearful", 0.6)),
+    ]
+    await run_test(
+        Pipeline([user, llm]),
+        pipeline_params=PipelineParams(enable_expressive_conversation=True),
+        frames_to_send=[
+            _rcs(),
+            *[
+                frame
+                for text, perception in said
+                for frame in (
+                    VADUserStartedSpeakingFrame(),
+                    TranscriptionFrame(
+                        text=text, user_id="u", timestamp="now", perception=perception
+                    ),
+                    VADUserStoppedSpeakingFrame(),
+                    SleepFrame(sleep=0.6),
+                )
+            ],
+        ],
+    )
+    first, second = llm.runs
+    assert first[-1]["content"].endswith(
+        "<user_speech>([tone happy=0.70, neutral=0.20]) My friend booked me a lesson.</user_speech>"
+    )
+    # One reading at the head, keeping the higher of each label, as Pipecat merges a turn's readings.
+    assert second[-1]["content"].endswith(
+        "<user_speech>([tone happy=0.70, fearful=0.60, neutral=0.20]) My friend booked me a lesson. "
+        "I've never surfed.</user_speech>"
+    )

@@ -460,6 +460,9 @@ class FaceTimeline:
         self._bot_speaking_at_turn_start = False
         self._bot_speaking = False
         self._user_speaking = False
+        # The last turn told, as it was before describe() started the next one, so reopen() can carry on with
+        # it: (when it ended, its start, whether the bot was speaking then, its results, its events).
+        self._last_turn: tuple | None = None
 
     def add(self, faces: dict, at: float) -> None:
         """Add one video frame's result.
@@ -533,7 +536,15 @@ class FaceTimeline:
         Args:
             now: When the turn ended, on the clock the results and the speaking were given.
         """
-        text = describe_turn([r for r in self._results if r[0] <= now], self.parts(now))
+        results = [r for r in self._results if r[0] <= now]
+        text = describe_turn(results, self.parts(now))
+        self._last_turn = (
+            now,
+            self._turn_start,
+            self._bot_speaking_at_turn_start,
+            results,
+            [event for event in self._events if event[0] <= now],
+        )
         self._turn_start = now
         self._bot_speaking_at_turn_start = self._bot_speaking
         self._results = [
@@ -541,6 +552,28 @@ class FaceTimeline:
         ]  # the last may reach into the next turn
         self._events = [(at, who, on) for at, who, on in self._events if at > now]
         return text
+
+    def reopen(self) -> bool:
+        """Make the last turn told, and what came since, one turn again, to be described from its start.
+
+        For a turn that wasn't over after all: the user spoke on before the bot answered it.
+
+        The turn's parts are told by what happened up to the user first speaking in it, so the bot starting
+        to answer later, and being cut off before a word, doesn't make a part of its own.
+
+        Returns:
+            Whether there was a turn to reopen.
+        """
+        if self._last_turn is None:
+            return False
+        ended, start, bot_speaking, results, events = self._last_turn
+        self._last_turn = None
+        self._turn_start = start
+        self._bot_speaking_at_turn_start = bot_speaking
+        # What came since holds the last few results before the end too (see describe): those are already in.
+        self._results = results + [r for r in self._results if r[0] > ended]
+        self._events = events + [event for event in self._events if event[0] > ended]
+        return True
 
     def _start(self, at: float) -> None:
         if self._turn_start is None:

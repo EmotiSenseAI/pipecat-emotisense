@@ -15,6 +15,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
     LLMContextFrame,
+    LLMContextUserTurnFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
@@ -26,6 +27,10 @@ try:
     from pipecat.frames.frames import PerceptionMetadataFrame
 except ImportError:
     PerceptionMetadataFrame = None
+try:
+    from pipecat.expressive.perception import format_perception, merge_perception
+except ImportError:
+    format_perception = merge_perception = None
 
 from pipecat_emotisense.frames import EmotiSenseResultFrame, EmotiSenseStatusFrame
 from pipecat_emotisense.perception import MAX_AGE_S, NO_VIDEO_TURN, FaceTimeline
@@ -168,6 +173,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
     and ``<user_speech>``, what they said. It adds to the system instruction how to read them, and, with
     Pipecat's expressive conversation reading the user's speech, where that reading now is.
 
+    When the user speaks on after their turn was taken as over, before the bot answers, their next message
+    joins the last one: one message for the turn, with what their face showed from its start.
+
     The instruction it adds is in parts (:class:`FaceInstructions`), each of which you can replace with
     your own text or leave out, and you can add lines of your own after them::
 
@@ -229,6 +237,13 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
         self._warned_speculation = False
         self._speculating = False  # a speculative run since the last run on a whole turn
         self._user_stopped_at: float | None = None
+        # The user message last written, and what the user said in it, to merge a turn that wasn't over.
+        self._written: dict | None = None
+        self._written_speech = ""
+        # Each part of it as the user aggregator wrote it, (text, RCS reading or None), when known: so a
+        # merged turn gets one reading at its head, as the turn's readings merge in Pipecat.
+        self._written_parts: list[tuple[str, list | None]] = []
+        self._said: tuple[str, list | None] | None = None  # the part the aggregator last wrote
 
     async def setup(self, setup: FrameProcessorSetup):
         """Set up the extension, as the LLM service is set up.
@@ -274,6 +289,8 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
             if not started:
                 self._user_stopped_at = now
             self._timeline.user_speaking(started, now)
+        elif isinstance(frame, LLMContextUserTurnFrame) and not frame.speculation:
+            self._said = (frame.text, getattr(frame, "perception", None))
         elif PerceptionMetadataFrame is not None and isinstance(frame, PerceptionMetadataFrame):
             # The service composes its instruction again after this, so the RCS part is there from now on.
             self._perception = True
@@ -316,12 +333,55 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
                     f"{self}: no EmotiSense results so far: is EmotiSenseLiveService in the pipeline before the "
                     "LLM, and the camera on?"
                 )
+        # The message right before this one is the last we wrote, with no answer between: the user spoke on
+        # before the bot said a word, and their turn detection had ended the turn too soon. (Once the bot has
+        # said something, an interruption writes it to the context, between the two.) It's one turn, so it
+        # gets one message, its face told from the turn's start: else the LLM answers this part's face and
+        # loses sight of the rest.
+        part = self._said if self._said and _spoken(*self._said) == content else None
+        self._said = None
+        merging = (
+            index > 0
+            and self._written is not None
+            and messages[index - 1] is self._written
+            and self._timeline.reopen()
+        )
+        if merging:
+            # One RCS reading for the turn, at its head, merged as Pipecat merges a turn's readings. Without
+            # each part's reading, the parts are joined as they were written.
+            parts = [*self._written_parts, part] if self._written_parts and part else []
+            content = _spoken_turn(parts) if parts else f"{self._written_speech} {content}"
+            del messages[index]
+            index -= 1
+        else:
+            parts = [part] if part else []
+        self._written_parts = parts
         face = self._timeline.describe(now)
         if self._not_working and face == NO_VIDEO_TURN:
             face = STOPPED_TURN if self._stopped else UNAVAILABLE_TURN
-        logger.debug(f"{self}: the user's face this turn: {face}")
+        logger.debug(
+            f"{self}: the user's face this turn{' (merged with their last message)' if merging else ''}: {face}"
+        )
         # A new message rather than a change to the old one, which a component before the LLM may still hold.
-        messages[index] = {
+        self._written = {
             **messages[index],
             "content": f"<{FACE_TAG}>\n{face}\n</{FACE_TAG}>\n<{SPEECH_TAG}>{content}</{SPEECH_TAG}>",
         }
+        self._written_speech = content
+        messages[index] = self._written
+
+
+def _spoken(text: str, perception: list | None) -> str | None:
+    """A part of the user's turn as the user aggregator writes it: its RCS reading, if any, then the text."""
+    if not perception:
+        return text
+    return f"{format_perception(perception)} {text}" if format_perception else None
+
+
+def _spoken_turn(parts: list[tuple[str, list | None]]) -> str | None:
+    """The parts of a turn as one: their text joined, after one reading that keeps the higher of each signal."""
+    reading = None
+    for _, perception in parts:
+        if perception:
+            reading = merge_perception(reading, perception)
+    return _spoken(" ".join(text for text, _ in parts), reading)
