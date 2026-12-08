@@ -1,14 +1,34 @@
 # pipecat-emotisense
 
-[EmotiSense](https://platform.emotisense.ai) facial expression analysis integration for [Pipecat](https://github.com/pipecat-ai/pipecat) — a framework for building voice and multimodal conversational AI applications.
+**Real-time facial expression analysis for Pipecat agents.**
 
-This integration enables Pipecat agents to incorporate the user's facial expressions into a conversation
-alongside their speech. Video from the user's camera is streamed to the EmotiSense live API. At each
-user turn, the LLM receives a summary of the user's facial expressions while the agent was speaking,
-during the subsequent pause, and while the user was speaking. Per-frame analysis results are also
-available to other processors in the pipeline.
+Build conversational AI agents that can see and respond to users' facial expressions
+as well as their speech. This integration brings [EmotiSense](https://platform.emotisense.ai)'s
+real-time facial expression analysis to [Pipecat](https://github.com/pipecat-ai/pipecat).
 
-Maintained by EmotiSense AI, the company behind the EmotiSense API.
+The integration streams video from the user's camera to the EmotiSense live API and provides
+the LLM with a facial expression summary at each user turn, including facial movements
+and possible interpretations. This captures not only the user's expressions while speaking,
+but also their reactions while the agent is speaking and during pauses.
+
+Per-frame analysis results are also available to other processors in the pipeline.
+The integration works with text-based LLM pipelines without requiring changes to your
+existing system instruction.
+
+Developed and maintained by [EmotiSense AI](https://emotisense.ai).
+
+## Demo
+
+**Same words. Different facial expressions. Different agent responses.**
+
+[![Watch the pipecat-emotisense demo on YouTube](https://img.youtube.com/vi/Wt1PCYamkso/maxresdefault.jpg)](https://youtu.be/Wt1PCYamkso)
+
+In this demo, the user says the same sentence twice, once with a smile and once with a frown.
+The agent responds differently based on the user's facial expressions.
+
+*The demo uses a custom UI that is not included in the package.*
+
+See the [Quick Start](#quick-start) to add facial expression analysis to your own Pipecat agent.
 
 ## Pipecat Compatibility
 
@@ -18,13 +38,17 @@ Requires Python 3.11 or later.
 
 ## Features
 
-- Streams video from the user's camera to the EmotiSense live API over a WebSocket
-- Keeps every frame it sends within the session limits on frame rate, resolution, and frame size, regardless of the transport settings
-- Adds a summary of the user's facial expressions during the agent's speech, the subsequent pause, and the user's speech to each user message
-- Adds configurable instructions for interpreting facial expression analysis results to the LLM's system instruction, with support for Pipecat's expressive conversation
+- Adds a summary of the user's facial expressions during the agent's speech,
+  the subsequent pause, and the user's speech to each user message
+- Adds configurable instructions for interpreting facial expression analysis results
+  to the LLM's system instruction, with support for Pipecat's expressive conversation
 - Sends each per-frame analysis result downstream as an `EmotiSenseResultFrame`
-- Emits an `EmotiSenseStatusFrame` when facial expression analysis becomes unavailable (e.g., due to a missing API key or a rejected or unavailable session) and when it resumes, allowing applications to notify users
-- Starts a session when video becomes available and opens a new session when needed, with retry backoff on failures
+- Streams video from the user's camera to the EmotiSense live API over a WebSocket
+- Automatically adjusts video frames to meet session limits on frame rate,
+  resolution, and frame size, regardless of the transport settings
+- Emits an `EmotiSenseStatusFrame` when facial expression analysis becomes unavailable
+  and when it resumes, allowing applications to notify users
+- Automatically manages live sessions, with retry backoff on failures
 
 ## Installation
 
@@ -51,9 +75,9 @@ pip install -e .
 ## Quick Start
 
 1. Create an EmotiSense account and an API key on the
-   [EmotiSense platform](https://platform.emotisense.ai/dashboard/api-keys). Live sessions are
-   billed by the seconds of video analyzed, and new accounts come with a free allowance; see the
-   platform for prices.
+   [EmotiSense platform](https://platform.emotisense.ai/dashboard/api-keys). New accounts include
+   a free processing allowance. Live sessions are billed based on the duration of video analyzed.
+   See the platform for pricing details.
 
 2. Set the environment variable:
 
@@ -181,8 +205,9 @@ what the LLM should communicate in response to user questions:
 ```python
 EmotiSenseFaceExtension(
     deployment=(
-        "We keep the user's video for 30 days and no one else sees it. Users turn face reading off by "
-        "saying 'stop face reading': when they ask how, tell them that."
+        "The user's camera video is sent to the EmotiSense API for facial "
+        "expression analysis. Users can stop sending video by turning off "
+        "their camera."
     ),
 )
 ```
@@ -317,7 +342,7 @@ for each video frame:
 
 See [Changing what the LLM is told](#changing-what-the-llm-is-told).
 
-## Your users' video
+## Privacy and Video Handling
 
 The service transmits video from the user's camera to the EmotiSense API. Inform your users of this
 and ensure that the use of the API is consistent with your application's privacy terms.
