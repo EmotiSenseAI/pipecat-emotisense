@@ -181,8 +181,9 @@ class EmotiSenseFaceExtension(BaseLLMExtension):
 
         EmotiSenseFaceExtension(
             deployment=(
-                "Video is kept for 30 days. Users turn face reading off by saying 'stop': when they ask "
-                "how, tell them that."
+                "The user's camera video is sent to the EmotiSense API for facial "
+                "expression analysis. Users can stop sending video by turning off "
+                "their camera."
             ),
             responding=FaceInstructions.RESPONDING_QUIET,  # mention the face only when asked
         )

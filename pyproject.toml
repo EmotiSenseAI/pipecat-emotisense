@@ -1,7 +1,7 @@
 [project]
 name = "pipecat-emotisense"
 version = "0.1.0"
-description = "EmotiSense facial expression recognition for Pipecat agents, as result frames and descriptions the LLM reads"
+description = "Real-time facial expression analysis for Pipecat. Build voice AI agents that see and respond to users' facial expressions."
 readme = "README.md"
 authors = [
   { name="EmotiSense AI", email="accounts@emotisense.ai" },
