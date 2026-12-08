@@ -18,10 +18,26 @@ dependencies = [
 ]
 license = "BSD-2-Clause"
 license-files = ["LICEN[CS]E*"]
+keywords = ["pipecat", "emotisense", "emotion", "facial expression", "video", "voice agent", "ai"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+    "Typing :: Typed",
+]
 
 [project.urls]
 Homepage = "https://github.com/EmotiSenseAI/pipecat-emotisense"
+Source = "https://github.com/EmotiSenseAI/pipecat-emotisense"
 Issues = "https://github.com/EmotiSenseAI/pipecat-emotisense/issues"
+Changelog = "https://github.com/EmotiSenseAI/pipecat-emotisense/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
